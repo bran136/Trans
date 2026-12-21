@@ -443,3 +443,25 @@ test('restoring one card preserves other books, tool choices and scroll position
   assert.deepEqual(toolSelection.items,['credentials']);
   assert.equal(root.scrollTop,88);
 });
+
+test('EPUB speech keeps original indices and skips only explicit silent text', () => {
+  const sentences = [{index:0, text:'甲①', tts_text:'甲'}, {index:1, text:'① 解释', tts_text:''}, {index:2, text:'正文'}];
+  const context = vm.createContext({readerState:{sentences}});
+  vm.runInContext(code('reader.js','function normalizedOfflineTtsText(', 'function offlinePackRecordId(')
+    + code('reader.js','function chapterSentenceTextMap(', 'async function localOfflinePackForChapter(')
+    + code('reader.js','function sentenceText(', 'function normalizedPackManifest('), context);
+  const text = context.chapterSentenceTextMap({paragraphs:[{sentences}]});
+  assert.deepEqual([...text.keys()], [0, 1, 2]);
+  assert.deepEqual([...text.values()], ['甲', '', '正文']);
+  assert.equal(context.nextReadableSentenceIndex(1), 2);
+});
+
+test('MiMo balance timer respects remaining server TTL', () => {
+  let delay;
+  const context = vm.createContext({readerState:{}, window:{clearTimeout(){}, setTimeout(fn, ms){ delay = ms; }},
+    Date:{now:()=>10000}, loadMimoBalance(){}});
+  vm.runInContext(code('reader.js','function scheduleMimoBalanceRefresh(', 'async function loadMimoBalance('), context);
+  context.scheduleMimoBalanceRefresh(35);
+  assert.equal(delay, 35000);
+  assert.equal(context.readerState.mimoBalanceRefreshAt, 45000);
+});

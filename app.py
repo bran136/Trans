@@ -7,6 +7,7 @@ import fcntl
 import logging
 import math
 import hashlib
+from decimal import Decimal
 import hmac
 import ipaddress
 import base64
@@ -42,6 +43,7 @@ from xml.etree import ElementTree
 
 import reader_search
 import reader_pdf
+import reader_epub
 import reader_backup
 import pdf_translation
 import requests
@@ -55,7 +57,7 @@ from webauthn.helpers.cose import COSEAlgorithmIdentifier
 from webauthn.helpers.exceptions import WebAuthnException
 from webauthn.helpers.structs import (AuthenticatorSelectionCriteria, AuthenticatorTransport, PublicKeyCredentialDescriptor,
                                      ResidentKeyRequirement, UserVerificationRequirement)
-from flask import Flask, jsonify, redirect, render_template, request, send_file, session, url_for
+from flask import Flask, has_request_context, jsonify, redirect, render_template, request, send_file, session, url_for
 from werkzeug.exceptions import BadRequest, RequestEntityTooLarge
 from werkzeug.utils import secure_filename
 
@@ -123,7 +125,7 @@ def content_fingerprint(paths, length=12, seed=""):
 
 
 APP_VERSION = load_app_version()
-RUNTIME_BACKEND_FINGERPRINT = content_fingerprint((BASE_DIR / "app.py", BASE_DIR / "reader_search.py", BASE_DIR / "reader_pdf.py", BASE_DIR / "reader_backup.py", BASE_DIR / "backup_crypto.py", BASE_DIR / "backup_settings.py", BASE_DIR / "pdf_translation.py"), length=16)
+RUNTIME_BACKEND_FINGERPRINT = content_fingerprint((BASE_DIR / "app.py", BASE_DIR / "reader_search.py", BASE_DIR / "reader_pdf.py", BASE_DIR / "reader_epub.py", BASE_DIR / "reader_backup.py", BASE_DIR / "backup_crypto.py", BASE_DIR / "backup_settings.py", BASE_DIR / "pdf_translation.py"), length=16)
 BUILD_VERSION_FILES = (
     BASE_DIR / "templates" / "reader_backup.html",
     BASE_DIR / "static" / "reader-backup.js",
@@ -202,14 +204,12 @@ CHAPTER_CACHE_VERSION = 6
 TTS_SENTENCE_INDEX_VERSION = 1
 OFFICIAL_DEEPSEEK_HOSTS = {"api.deepseek.com"}
 OFFICIAL_MIMO_TTS_HOSTS = {"api.xiaomimimo.com"}
-OFFICIAL_MIMO_BALANCE_HOSTS = {"platform.xiaomimimo.com"}
-DEEPSEEK_BALANCE_TTL = 900
-DEEPSEEK_BALANCE_RETRY_INTERVAL = 15
-MIMO_BALANCE_TTL = 900
-MIMO_BALANCE_RETRY_INTERVAL = 15
+MIMO_BALANCE_URL = "https://api.xiaomimimo.com/v1/platform/balance"
+BALANCE_TTL = 15 * 60
+BALANCE_RETRY_INTERVAL = 15
 RESTART_COOLDOWN_SECONDS = 30
 DEEPSEEK_BALANCE_CACHE = {"time": 0.0, "attempt_time": 0.0, "data": None}
-MIMO_BALANCE_CACHE = {"time": 0.0, "attempt_time": 0.0, "data": None}
+MIMO_BALANCE_ATTEMPT = {"key_id": None, "time": 0.0}
 RESTART_STATE = {"time": 0.0}
 PROCESS_START_TIME = time.time()
 PROCESS_IMPORT_PID = os.getpid()
@@ -223,7 +223,7 @@ BOOK_EXTENSION_ALIASES = {
 }
 READER_IO_LOCK = threading.RLock()
 CONFIG_IO_LOCK = threading.RLock()
-MIMO_BALANCE_LOCK = threading.RLock()
+MIMO_BALANCE_LOCK = threading.Lock()
 TRANSLATION_CACHE_LOCK = threading.RLock()
 TRANSLATION_PENDING_LOCK = threading.Lock()
 TRANSLATION_PENDING = {}
@@ -279,13 +279,6 @@ TTS_OFFLINE_PACK_WORKERS = 2
 UNSAFE_APP_PASSWORDS = {"", "changeme", "password", "admin", "123456", "replace-with-a-strong-password"}
 UNSAFE_SECRET_KEYS = {"", "replace-with-a-long-random-string", "changeme", "secret"}
 SECRET_KEY_FILE = CONFIG_DIR / "secret_key"
-MIMO_BALANCE_COOKIE_NAMES = (
-    "api-platform_serviceToken",
-    "userId",
-    "api-platform_ph",
-    "api-platform_slh",
-)
-MIMO_BALANCE_REQUIRED_COOKIE_NAMES = {"api-platform_serviceToken", "userId"}
 TTS_AUDIO_FORMATS = {
     "m4a": "audio/mp4",
 }
@@ -359,8 +352,6 @@ DEFAULT_CONFIG = {
         "provider": "mimo",
         "api_key": "",
         "base_url": "https://api.xiaomimimo.com/v1/chat/completions",
-        "balance_url": "https://platform.xiaomimimo.com/api/v1/balance",
-        "balance_cookie": "",
         "model": "mimo-v2.5-tts",
         "voice_id": "冰糖",
         "format": "m4a",
@@ -460,35 +451,6 @@ def quote_env_value(value):
 
 def clean_single_line_value(value):
     return str(value or "").replace("\r", " ").replace("\n", " ").strip()
-
-
-def parse_mimo_balance_cookie(value, strict=True):
-    raw = clean_single_line_value(value)
-    if raw.lower().startswith("cookie:"):
-        raw = raw.split(":", 1)[1].strip()
-    cookies = {}
-    for part in raw.split(";"):
-        name, separator, cookie_value = part.strip().partition("=")
-        if not separator or name not in MIMO_BALANCE_COOKIE_NAMES:
-            continue
-        cookie_value = cookie_value.strip()
-        if cookie_value and len(cookie_value) <= 8192:
-            cookies[name] = cookie_value
-    missing = MIMO_BALANCE_REQUIRED_COOKIE_NAMES.difference(cookies)
-    if missing:
-        if strict:
-            names = "、".join(sorted(missing))
-            raise ValueError(f"MiMo 余额 Cookie 缺少必要字段：{names}")
-        return {}
-    return cookies
-
-
-def format_mimo_balance_cookie(cookies):
-    return "; ".join(f"{name}={cookies[name]}" for name in MIMO_BALANCE_COOKIE_NAMES if name in cookies)
-
-
-def normalize_mimo_balance_cookie(value, strict=True):
-    return format_mimo_balance_cookie(parse_mimo_balance_cookie(value, strict=strict))
 
 
 def ensure_private_directory(path):
@@ -678,27 +640,6 @@ def validate_mimo_tts_url(value, fallback):
     return candidate
 
 
-def validate_mimo_balance_url(value, fallback):
-    candidate = clean_single_line_value(value).rstrip("/")
-    parsed = urlparse(candidate)
-    if parsed.scheme != "https" or not parsed.hostname or parsed.query or parsed.fragment:
-        return fallback
-    try:
-        port = parsed.port
-    except ValueError:
-        return fallback
-    if parsed.username or parsed.password:
-        return fallback
-    allow_custom = env_flag("ALLOW_CUSTOM_MIMO_BASE_URL", False)
-    if not allow_custom:
-        if parsed.hostname not in OFFICIAL_MIMO_BALANCE_HOSTS or port not in {None, 443}:
-            return DEFAULT_CONFIG["reader_tts"]["balance_url"]
-        return candidate
-    if not is_public_address(parsed.hostname):
-        return fallback
-    return candidate
-
-
 def save_dotenv_values(values):
     with CONFIG_IO_LOCK:
         env_path = BASE_DIR / ".env"
@@ -746,11 +687,8 @@ def apply_env(config):
         os.getenv("MIMO_TTS_BASE_URL", DEFAULT_CONFIG["reader_tts"]["base_url"]),
         DEFAULT_CONFIG["reader_tts"]["base_url"],
     )
-    reader_tts["balance_url"] = validate_mimo_balance_url(
-        os.getenv("MIMO_BALANCE_URL", DEFAULT_CONFIG["reader_tts"]["balance_url"]),
-        DEFAULT_CONFIG["reader_tts"]["balance_url"],
-    )
-    reader_tts["balance_cookie"] = stored_mimo_balance_cookie()
+    reader_tts.pop("balance_url", None)
+    reader_tts.pop("balance_cookie", None)
     reader_tts["model"] = os.getenv("MIMO_TTS_MODEL", reader_tts["model"])
     if reader_tts["model"] not in TTS_MODEL_OPTIONS:
         reader_tts["model"] = TTS_MODEL_OPTIONS[0]
@@ -1925,6 +1863,39 @@ def epub_cover_item(opf, manifest):
     return candidates[0] if candidates else None
 
 
+def epub_document_chapters(entries, blocks):
+    """Resolve navigation targets to distinct readable positions in spine order."""
+    content, anchors = [], {}
+    for block in blocks:
+        if block["type"] == "anchor":
+            anchors.setdefault(block["id"], len(content))
+        else:
+            content.append(block)
+    if not content:
+        return []
+    starts = {}
+    for entry in entries:
+        fragment = entry.get("fragment", "")
+        offset = anchors.get(fragment) if fragment else 0
+        if offset is not None and offset < len(content):
+            starts.setdefault(offset, entry)
+    # Broken links and a TOC starting after the preamble must not lose text.
+    if not starts:
+        starts[0] = {**entries[0], "fragment": ""}
+    positions = sorted(starts)
+    if positions[0] > 0:
+        starts[0] = {**starts.pop(positions[0]), "fragment": ""}
+        positions[0] = 0
+    chapters = []
+    for start, end in zip(positions, positions[1:] + [len(content)]):
+        section = content[start:end]
+        text = "\n\n".join(b["text"] for b in section if b["type"] == "text")
+        chapters.append({**starts[start], "end_fragment": starts.get(end, {}).get("fragment", ""),
+                         "char_count": len(normalize_book_text(text)),
+                         "image_count": sum(b["type"] == "image" for b in section)})
+    return chapters
+
+
 def parse_epub_spine(path, fallback_title):
     with zipfile.ZipFile(path) as zf:
         infos = zf.infolist()
@@ -2027,26 +1998,18 @@ def parse_epub_spine(path, fallback_title):
         # belong in their original position, not after the final TOC entry.
         spine_order = {epub_href_key(doc["item"]["href"]): index for index, doc in enumerate(spine_docs)}
         chapters.sort(key=lambda chapter: spine_order[epub_href_key(chapter["href"])])
-        for index, chapter in enumerate(chapters[:-1]):
-            following = chapters[index + 1]
-            if following["href"] == chapter["href"] and following.get("fragment"):
-                chapter["end_fragment"] = following["fragment"]
-        # Several TOC anchors can share one document; do not count its full text
-        # once for every anchor when calculating the book's reading progress.
-        chapters_by_href = {}
+        by_document = {}
         for chapter in chapters:
-            if not chapter.get("fragment") and not chapter.get("end_fragment"):
-                continue
-            chapters_by_href.setdefault(chapter["href"], []).append(chapter)
+            by_document.setdefault(chapter["href"], []).append(chapter)
+        chapters = []
         archive_names = set(zf.namelist())
-        for href, document_chapters in chapters_by_href.items():
-            # Release each document before parsing the next, including large EPUBs.
-            document_blocks = extract_html_content_blocks(read_zip_text(zf, href), href, archive_names)
-            for chapter in document_chapters:
-                blocks = slice_content_blocks(document_blocks, chapter.get("fragment"), chapter.get("end_fragment"))
-                chapter["char_count"] = len(normalize_book_text("\n\n".join(b["text"] for b in blocks if b.get("type") == "text" and b.get("text"))))
-                chapter["image_count"] = sum(b.get("type") == "image" for b in blocks)
-            del document_blocks, blocks
+        for href, entries in by_document.items():
+            if len(entries) == 1 and not entries[0]["fragment"]:
+                chapters.extend(entries)
+                continue
+            blocks = extract_html_content_blocks(read_zip_text(zf, href), href, archive_names)
+            chapters.extend(epub_document_chapters(entries, blocks))
+            del blocks
         return {"title": book_title, "legacy_title": legacy_title, "author": author, "chapters": chapters, "lazy": True, "cover": cover}
 
 
@@ -2061,9 +2024,273 @@ def parse_epub_chapter_content(path, href, fragment="", end_fragment=""):
         text_blocks = [block["text"] for block in blocks if block.get("type") == "text" and block.get("text")]
         images = [block["href"] for block in blocks if block.get("type") == "image" and block.get("href")]
         text = normalize_book_text("\n\n".join(text_blocks))
-        if not text and not images:
+        # Older tables of contents can point at a trailing page break. Keep
+        # that index empty so search and narration can continue to the next one.
+        if not text and not images and not fragment and not end_fragment:
             raise ValueError("本章没有识别到可阅读内容")
         return {"text": text, "images": images, "blocks": blocks}
+
+
+class EpubDisplayExtractor(XHTMLContentExtractor):
+    """Replay the same block boundaries, retaining only safe presentation hints."""
+
+    def __init__(self, href, archive):
+        super().__init__(href)
+        self.archive = archive
+        self.rules = {}
+        self.stack = []
+        self.runs = []
+        self.group = 0
+        self.css_budget = 512 * 1024
+        self.loaded_styles = set()
+        self.inline_css = None
+        self.remaining_runs = 60000
+        self.in_svg = False
+
+    def handle_starttag(self, tag, attrs):
+        values = {k: v for k, v in attrs if v}
+        if tag == "style":
+            self.inline_css = []
+        if tag == "link" and "stylesheet" in values.get("rel", "").lower() and self.css_budget:
+            try:
+                path = zip_path_join(posixpath.dirname(self.base_href), values.get("href", ""))
+                if path.endswith(".css") and path in self.archive.NameToInfo and path not in self.loaded_styles:
+                    self.loaded_styles.add(path)
+                    css = read_zip_text(self.archive, path, self.css_budget)
+                    self.css_budget -= self.archive.getinfo(path).file_size
+                    self.rules.update(reader_epub.stylesheet(css))
+            except ValueError:
+                pass
+        if tag == "svg" and not self.skip_depth:
+            self.in_svg = True
+        if tag in {"img", "image"} and (not self.skip_depth or (self.in_svg and self.skip_depth == 1)):
+            # The text extractor skips SVG wrappers and repeated illustrations.
+            # Keep embedded bitmap references only, never the SVG markup itself.
+            path = self.image_href(attrs)
+            if path in self.archive.NameToInfo and (self.in_svg or path in self.seen_images):
+                if self.runs:
+                    self.runs.append({"image": path, "text": ""})
+                else:
+                    self.blocks.append({"type": "extra_image", "href": path})
+        super().handle_starttag(tag, attrs)
+        if self.skip_depth:
+            return
+        if tag in self.BLOCK_TAGS or tag in {"img", "image"}:
+            self.group += 1
+        if tag in {"br", "hr", "img", "image", "meta", "link", "input", "wbr", "source"}:
+            return
+        if len(self.stack) >= 80:
+            raise ValueError("EPUB 排版层级过深")
+        path, _, anchor = values.get("href", "").partition("#")
+        target = None
+        if anchor and ":" not in path:
+            try:
+                linked = zip_path_join(posixpath.dirname(self.base_href), path) if path else self.base_href
+                target = ("" if linked == self.base_href else linked, unquote(anchor))
+            except ValueError:
+                pass
+        styles = reader_epub.element(tag, values, self.rules)
+        scope = self.group if "note" in styles and tag in {"aside", "section", "div", "li", "p"} else None
+        self.stack.append((tag, styles, target, unquote(values.get("id") or values.get("name", "")), scope))
+
+    def handle_endtag(self, tag):
+        if tag == "svg":
+            self.in_svg = False
+        if tag == "style" and self.inline_css is not None:
+            self.rules.update(reader_epub.stylesheet("".join(self.inline_css)))
+            self.inline_css = None
+        super().handle_endtag(tag)
+        if not self.skip_depth:
+            if tag in self.BLOCK_TAGS:
+                self.group += 1
+            for i in range(len(self.stack) - 1, -1, -1):
+                if self.stack[i][0] == tag:
+                    del self.stack[i:]
+                    break
+
+    def handle_data(self, data):
+        if self.inline_css is not None and len(data) <= self.css_budget:
+            self.inline_css.append(data)
+            self.css_budget -= len(data)
+        if not self.skip_depth and data.strip():
+            self.remaining_runs -= 1
+            if self.remaining_runs < 0:
+                raise ValueError("EPUB 排版片段过多")
+            if not self.runs:
+                self.styles = reader_epub.inherited_styles(
+                    [frame for frame in self.stack if frame[0] in self.BLOCK_TAGS or frame[0] == "body"])
+                self.styles = {style for style in self.styles if not style.startswith("color-")}
+                self.anchors = [frame[3] for frame in self.stack if frame[3]]
+                self.scope = next((frame[4] for frame in reversed(self.stack) if frame[4] is not None), None)
+                self.ordered = any(frame[0] == "ol" for frame in self.stack)
+            self.runs.append(reader_epub.text_run(data, self.stack))
+        super().handle_data(data)
+
+    def flush_text(self):
+        count = len(self.blocks)
+        super().flush_text()
+        if len(self.blocks) > count:
+            self.blocks[-1].update(styles=self.styles, anchors=self.anchors, runs=self.runs, group=self.group,
+                                   scope=self.scope, ordered=self.ordered)
+            trailing = []
+            while self.runs and "image" in self.runs[-1]:
+                trailing.append(self.runs.pop()["image"])
+            self.blocks.extend({"type": "extra_image", "href": path} for path in reversed(trailing))
+        self.runs = []
+
+
+def epub_image_row(book, path):
+    return {"type": "image", "src": url_for("api_book_asset", book_id=book["id"], asset_path=path), "alt": "插图"}
+
+
+def epub_picture_pages(zf, book, index):
+    # Image-only spine entries have no chapter/sentence index. Keep them adjacent
+    # to their text without adding chapters or shifting saved reading positions.
+    chapters = book["chapters"]
+    href = chapters[index]["href"]
+    first = not index or chapters[index - 1]["href"] != href
+    last = index == len(chapters) - 1
+    if not first and not last:
+        return [], []
+    container, prefix = locate_epub_container(zf)
+    root = parse_epub_xml(read_zip_text(zf, container), "container.xml").find(".//{*}rootfile")
+    if root is None:
+        return [], []
+    opf_path = zip_path_join(prefix, root.attrib["full-path"])
+    opf = parse_epub_xml(read_zip_text(zf, opf_path), "OPF")
+    paths = {item.get("id"): zip_path_join(posixpath.dirname(opf_path), item.get("href", ""))
+             for item in opf.findall(".//{*}manifest/{*}item")
+             if item.get("media-type") in {"application/xhtml+xml", "text/html"}}
+    spine = [paths[item.get("idref")] for item in opf.findall(".//{*}spine/{*}itemref") if item.get("idref") in paths]
+    position = spine.index(href)
+    known = {chapter["href"] for chapter in chapters}
+    start = position
+    while start and spine[start - 1] not in known:
+        start -= 1
+
+    def pictures(pages):
+        result = []
+        budget = 1024 * 1024
+        for page in pages[:24]:
+            if page not in zf.NameToInfo or zf.getinfo(page).file_size > budget:
+                continue
+            budget -= zf.getinfo(page).file_size
+            markup = read_zip_text(zf, page)
+            if extract_html_text(markup):
+                continue
+            for image in extract_image_hrefs(markup, page):
+                if image in zf.NameToInfo:
+                    result.append({"type": "image", "href": image})
+                    if len(result) >= 32:
+                        return result
+        return result
+
+    return pictures(spine[start:position]) if first else [], pictures(spine[position + 1:]) if last else []
+
+
+# Layout and note identification are derived from the same source for display
+# and narration. Store no URLs, audio, or request-specific objects here.
+EPUB_LAYOUT_CACHE = OrderedDict()
+EPUB_LAYOUT_LOCK = threading.Lock()
+EPUB_LAYOUT_BYTES = 16 * 1024 * 1024
+
+
+def parse_epub_layout(zf, book, index, paragraphs):
+    chapter = book["chapters"][index]
+    parser = EpubDisplayExtractor(chapter["href"], zf)
+    parser.feed(read_zip_text(zf, chapter["href"]))
+    parser.close()
+    blocks = parser.content_blocks()
+    # Follow one hop to explicitly marked notes inside the same archive.
+    # Never load external resources or recursively traverse other chapters.
+    linked = {}
+    remaining = 2 * 1024 * 1024
+
+    def linked_notes(path):
+        nonlocal remaining
+        if path in linked:
+            return linked[path]
+        if (len(linked) >= 4 or path not in zf.NameToInfo
+                or Path(path).suffix.lower() not in {".htm", ".html", ".xhtml"}
+                or zf.getinfo(path).file_size > remaining):
+            return {}
+        linked[path] = {}
+        remaining -= zf.getinfo(path).file_size
+        try:
+            other = EpubDisplayExtractor(path, zf)
+            other.feed(read_zip_text(zf, path))
+            other.close()
+            groups, targets = reader_epub.note_groups(other.content_blocks())
+            texts = {key: reader_epub.note_text(parts) for key, parts in groups.items()
+                     if "note" in parts[0]["styles"]}
+            linked[path] = {name: texts[key] for name, key in targets.items() if key in texts}
+        except (ValueError, zipfile.BadZipFile):
+            pass
+        return linked[path]
+
+    reader_epub.pair_notes(blocks, linked_notes)
+    sliced = slice_content_blocks(blocks, chapter.get("fragment"), chapter.get("end_fragment"))
+    rows = [row for row in paragraphs if row.get("type") != "image"]
+    notes = reader_epub.decorate(rows, sliced)
+    displayed = []
+    position = 0
+    for block in sliced:
+        if block["type"] == "text":
+            if position >= len(rows):
+                raise ValueError("EPUB 正文与排版不匹配")
+            displayed.append(rows[position])
+            position += 1
+        elif block.get("href") in zf.NameToInfo:
+            displayed.append({"type": "image", "href": block["href"]})
+    if position != len(rows):
+        raise ValueError("EPUB 正文与排版不匹配")
+    try:
+        before, after = epub_picture_pages(zf, book, index)
+    except (KeyError, ValueError):
+        before, after = [], []
+    return {"paragraphs": before + displayed + after, "notes": notes}
+
+
+def epub_layout(book, index, paragraphs):
+    chapter = book["chapters"][index]
+    if book.get("format") != "epub" or not chapter.get("href"):
+        return None
+    try:
+        source = book_dir(book["id"]) / book["stored_name"]
+        with chapter_parse_lock(book["id"], index):
+            key = (book["id"], book.get("content_revision"), book_file_signature(source.stat()), index,
+                   chapter["href"], chapter.get("fragment"), chapter.get("end_fragment"))
+            with EPUB_LAYOUT_LOCK:
+                if key in EPUB_LAYOUT_CACHE:
+                    EPUB_LAYOUT_CACHE.move_to_end(key)
+                    return EPUB_LAYOUT_CACHE[key][0]
+            with zipfile.ZipFile(source) as zf:
+                layout = parse_epub_layout(zf, book, index, paragraphs)
+            size = book_record_memory_size(layout)
+            if size <= EPUB_LAYOUT_BYTES:
+                with EPUB_LAYOUT_LOCK:
+                    EPUB_LAYOUT_CACHE[key] = (layout, size)
+                    while len(EPUB_LAYOUT_CACHE) > 64 or sum(v[1] for v in EPUB_LAYOUT_CACHE.values()) > EPUB_LAYOUT_BYTES:
+                        EPUB_LAYOUT_CACHE.popitem(last=False)
+            return layout
+    except (OSError, ValueError, KeyError, zipfile.BadZipFile):
+        app.logger.info("EPUB presentation unavailable for chapter %s", index)
+        return None
+
+
+def apply_epub_display(book, index, payload):
+    layout = epub_layout(book, index, payload["paragraphs"])
+    if not layout:
+        return
+    # Resolve private asset URLs only in the current reader request.
+    payload.update(copy.deepcopy(layout), epub=True)
+    for row in payload["paragraphs"]:
+        if row.get("type") == "image":
+            row.update(epub_image_row(book, row.pop("href")))
+        for sentence in row.get("sentences", []):
+            for run in sentence.get("runs", []):
+                if "image" in run:
+                    run["image"] = url_for("api_book_asset", book_id=book["id"], asset_path=run["image"])
 
 
 def parse_pdf_book(path, fallback_title):
@@ -2468,10 +2695,17 @@ def remap_book_progress(book, parsed):
     old_index = max(0, min(int(progress.get("chapter") or 0), max(len(old_chapters) - 1, 0)))
     if book.get("format") == "epub" and old_chapters:
         old = old_chapters[old_index]
-        for index, chapter in enumerate(parsed["chapters"]):
-            if (chapter.get("href"), chapter.get("fragment", "")) == (old.get("href"), old.get("fragment", "")):
-                progress["chapter"] = index
-                break
+        positions = {chapter.get("fragment", ""): index for index, chapter in enumerate(parsed["chapters"])
+                     if chapter.get("href") == old.get("href")}
+        fragment = old.get("fragment", "")
+        if fragment in positions:
+            progress["chapter"] = positions[fragment]
+        elif positions:
+            # A removed page break belongs to the preceding section in this document.
+            progress["chapter"] = next((positions[c.get("fragment", "")] for c in reversed(old_chapters[:old_index])
+                                        if c.get("href") == old.get("href") and c.get("fragment", "") in positions),
+                                       min(positions.values()))
+            progress["sentence"] = 0
     elif book.get("format") == "pdf" and old_chapters and progress.get("sentence", 0) > 0:
         # Reflow changes sentence boundaries. Prefer the same passage over the
         # old sentence number when upgrading an already imported PDF.
@@ -2616,7 +2850,7 @@ def ensure_chapter_text(book, chapter_index):
                 cached = json.loads(cache_path.read_text(encoding="utf-8"))
                 if cached.get("parser_version") == CHAPTER_CACHE_VERSION:
                     chapter.update({
-                        "title": cached.get("title") or chapter.get("title") or f"第 {chapter_index + 1} 章",
+                        "title": chapter.get("title") or cached.get("title") or f"第 {chapter_index + 1} 章",
                         "text": cached.get("text", ""),
                         "images": cached.get("images", []),
                         "blocks": cached.get("blocks", []),
@@ -2637,7 +2871,8 @@ def ensure_chapter_text(book, chapter_index):
         text = content["text"]
         images = content["images"]
         blocks = content.get("blocks", [])
-        chapter_title = chapter_title_from_text(text, chapter.get("title") or f"第 {chapter_index + 1} 章", chapter.get("href", ""))
+        # The persisted TOC title belongs to the backup layout, not the lazy text cache.
+        chapter_title = chapter.get("title") or chapter_title_from_text(text, f"第 {chapter_index + 1} 章", chapter["href"])
         cached = {
             "parser_version": CHAPTER_CACHE_VERSION,
             "index": chapter_index,
@@ -2664,7 +2899,6 @@ def ensure_chapter_text(book, chapter_index):
             latest_chapters = latest_book.get("chapters", [])
             if chapter_index < len(latest_chapters):
                 latest_chapters[chapter_index].update({
-                    "title": chapter_title,
                     "char_count": len(text),
                     "cached": True,
                 })
@@ -2694,7 +2928,7 @@ def chapter_payload(book, chapter_index, include_book=True):
                 paragraphs.append({
                     "index": f"image-{image_index}",
                     "type": "image",
-                    "src": url_for("api_book_asset", book_id=book["id"], asset_path=block["href"]),
+                    "src": url_for("api_book_asset", book_id=book["id"], asset_path=block["href"]) if has_request_context() else "",
                     "alt": chapter.get("title") or f"插图 {image_index + 1}",
                 })
                 image_index += 1
@@ -3450,14 +3684,12 @@ def public_reader_tts_config(config):
     settings["format"] = "m4a"
     settings["api_key_configured"] = bool(settings.get("api_key"))
     settings["api_key"] = ""
-    settings["balance_cookie_configured"] = bool(settings.get("balance_cookie"))
-    settings["balance_cookie"] = ""
     settings["allow_custom_base_url"] = False
     settings["model_options"] = TTS_MODEL_OPTIONS
     settings["voice_options"] = TTS_VOICE_OPTIONS
     settings["offline_profile_key"] = tts_offline_profile_key(settings)
     settings["cache_stats"] = tts_cache_stats()
-    settings["balance_status"] = mimo_balance_snapshot()
+    settings["balance_status"] = mimo_balance_snapshot(config["reader_tts"]["api_key"])
     return settings
 
 
@@ -3476,7 +3708,6 @@ def parse_number(value, fallback, min_value=None, max_value=None):
 def update_reader_tts_config(config, payload, *, persist=True):
     settings = config["reader_tts"]
     env_updates = {}
-    balance_cookie_update = None
     settings["enabled"] = bool(payload.get("enabled"))
     settings["provider"] = "mimo"
     if payload.get("api_key"):
@@ -3486,9 +3717,6 @@ def update_reader_tts_config(config, payload, *, persist=True):
         settings["base_url"],
         DEFAULT_CONFIG["reader_tts"]["base_url"],
     )
-    if payload.get("balance_cookie"):
-        settings["balance_cookie"] = normalize_mimo_balance_cookie(payload["balance_cookie"])
-        balance_cookie_update = settings["balance_cookie"]
     model = clean_single_line_value(payload.get("model", settings["model"]))
     settings["model"] = model if model in TTS_MODEL_OPTIONS else TTS_MODEL_OPTIONS[0]
     env_updates["MIMO_TTS_MODEL"] = settings["model"]
@@ -3504,8 +3732,6 @@ def update_reader_tts_config(config, payload, *, persist=True):
     settings["cache_enabled"] = bool(payload.get("cache_enabled", True))
     if persist and env_updates:
         save_dotenv_values(env_updates)
-    if persist and balance_cookie_update is not None:
-        settings["balance_cookie"] = save_mimo_balance_cookie(balance_cookie_update)
     return config
 
 
@@ -4521,13 +4747,14 @@ def tts_offline_profile_key(settings):
 def tts_offline_chapter_data(book, chapter_index, settings, include_cache_keys=True):
     payload = chapter_payload(book, chapter_index, include_book=False)
     chapter = payload["chapter"]
+    layout = epub_layout(book, chapter_index, chapter["paragraphs"])
     max_chars = int(settings.get("chunk_chars", 260))
     sentences = []
-    for paragraph in chapter.get("paragraphs", []):
+    for paragraph in (layout or chapter)["paragraphs"]:
         if paragraph.get("type") == "image":
             continue
         for sentence in paragraph.get("sentences", []):
-            text = clean_tts_text(sentence.get("text", ""), max_chars)
+            text = clean_tts_text(sentence.get("tts_text", sentence["text"]), max_chars)
             if not text or not re.search(r"[A-Za-z0-9\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]", text):
                 continue
             item = {
@@ -4568,6 +4795,7 @@ def tts_sentence_index_book_key(book):
             stat = None
         payload.update({
             "stored_name": stored_name,
+            "omit_epub_notes": True,
             "source_size": int(stat.st_size) if stat else -1,
             "source_mtime_ns": int(stat.st_mtime_ns) if stat else -1,
             "chapters": [
@@ -6904,9 +7132,9 @@ def fetch_deepseek_balance(config, force=False):
         raise RuntimeError("DeepSeek API Key 未配置")
     now = time.time()
     cached = DEEPSEEK_BALANCE_CACHE["data"]
-    if not force and cached and now - DEEPSEEK_BALANCE_CACHE["time"] < DEEPSEEK_BALANCE_TTL:
+    if not force and cached and now - DEEPSEEK_BALANCE_CACHE["time"] < BALANCE_TTL:
         return cached
-    if not force and now - DEEPSEEK_BALANCE_CACHE["attempt_time"] < DEEPSEEK_BALANCE_RETRY_INTERVAL:
+    if not force and now - DEEPSEEK_BALANCE_CACHE["attempt_time"] < BALANCE_RETRY_INTERVAL:
         if cached:
             return cached
         raise RuntimeError("DeepSeek 余额查询过于频繁，请稍后再试")
@@ -6927,39 +7155,11 @@ def fetch_deepseek_balance(config, force=False):
         "currency": preferred.get("currency", ""),
         "total_balance": preferred.get("total_balance", ""),
         "updated_at": int(now),
-        "ttl": DEEPSEEK_BALANCE_TTL,
+        "ttl": BALANCE_TTL,
     }
     DEEPSEEK_BALANCE_CACHE["time"] = now
     DEEPSEEK_BALANCE_CACHE["data"] = result
     return result
-
-
-def normalize_balance_payload(data, now, ttl):
-    balances = data.get("balance_infos") or data.get("balances") or []
-    preferred = {}
-    if isinstance(balances, list) and balances:
-        preferred = next((item for item in balances if item.get("currency") == "CNY"), None)
-        preferred = preferred or balances[0]
-    nested = data.get("data") if isinstance(data.get("data"), dict) else {}
-    source = preferred if preferred else nested if nested else data
-    currency = source.get("currency") or source.get("currency_code") or data.get("currency") or ""
-    total = next((
-        value for value in (
-            source.get("total_balance"),
-            source.get("balance"),
-            source.get("available_balance"),
-            source.get("available"),
-            source.get("remaining"),
-            source.get("amount"),
-        ) if value not in (None, "") and not isinstance(value, bool)
-    ), "")
-    return {
-        "available": bool(data.get("is_available", True)),
-        "currency": currency,
-        "total_balance": str(total) if total != "" else "",
-        "updated_at": int(now),
-        "ttl": ttl,
-    }
 
 
 class MimoBalanceError(RuntimeError):
@@ -6968,216 +7168,90 @@ class MimoBalanceError(RuntimeError):
         self.code = code
 
 
-def empty_mimo_balance_state():
-    return {"version": 1, "cookies": {}, "balance": None, "auth_expired": False, "error": ""}
+def mimo_balance_key_id(api_key):
+    return hashlib.sha256(api_key.encode()).hexdigest()
 
 
-def load_mimo_balance_state():
-    with MIMO_BALANCE_LOCK:
-        try:
-            state = json.loads(MIMO_BALANCE_STATE_FILE.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            return empty_mimo_balance_state()
-        if not isinstance(state, dict):
-            return empty_mimo_balance_state()
-        balance = state.get("balance")
-        if not isinstance(balance, dict):
-            balance = None
-        elif not balance.get("total_balance") or not balance.get("currency"):
-            balance = None
-        else:
-            try:
-                updated_at = float(balance.get("updated_at") or 0)
-            except (TypeError, ValueError):
-                updated_at = 0
-            balance = {
-                "total_balance": str(balance.get("total_balance", "")),
-                "currency": clean_single_line_value(balance.get("currency", ""))[:20],
-                "updated_at": updated_at,
-            }
-        raw_cookies = state.get("cookies")
-        cookies = {}
-        if isinstance(raw_cookies, dict):
-            for name in MIMO_BALANCE_COOKIE_NAMES:
-                cookie_value = clean_single_line_value(raw_cookies.get(name, ""))
-                if cookie_value and len(cookie_value) <= 8192:
-                    cookies[name] = cookie_value
-        if MIMO_BALANCE_REQUIRED_COOKIE_NAMES.difference(cookies):
-            cookies = {}
-        return {
-            "version": 1,
-            "cookies": cookies,
-            "balance": balance,
-            "auth_expired": bool(state.get("auth_expired")),
-            "error": clean_display_text(state.get("error", ""), 300),
-        }
-
-
-def save_mimo_balance_state(state):
-    with MIMO_BALANCE_LOCK:
-        ensure_private_directory(CONFIG_DIR)
-        write_json_atomic(MIMO_BALANCE_STATE_FILE, state, indent=2)
-
-
-def stored_mimo_balance_cookie():
-    return format_mimo_balance_cookie(load_mimo_balance_state().get("cookies", {}))
-
-
-def save_mimo_balance_cookie(value):
-    cookies = parse_mimo_balance_cookie(value) if value else {}
-    with MIMO_BALANCE_LOCK:
-        state = load_mimo_balance_state()
-        state["cookies"] = cookies
-        state["auth_expired"] = False
-        state["error"] = ""
-        save_mimo_balance_state(state)
-        MIMO_BALANCE_CACHE["data"] = None
-        MIMO_BALANCE_CACHE["time"] = 0.0
-        MIMO_BALANCE_CACHE["attempt_time"] = 0.0
-    return format_mimo_balance_cookie(cookies)
-
-
-def mimo_balance_snapshot(state=None):
-    state = state or load_mimo_balance_state()
-    balance = dict(state.get("balance") or {})
-    balance.update({
-        "auth_expired": bool(state.get("auth_expired")),
-        "stale": bool(state.get("auth_expired")),
-        "error": clean_display_text(state.get("error", ""), 300),
-    })
-    return balance
-
-
-def mimo_balance_cookie_matches_state(state, cookie):
-    current = format_mimo_balance_cookie(state.get("cookies", {}))
-    return bool(current) and secrets.compare_digest(current, cookie)
-
-
-def mark_mimo_balance_auth_expired(message, expected_cookie=""):
-    with MIMO_BALANCE_LOCK:
-        state = load_mimo_balance_state()
-        if expected_cookie and not mimo_balance_cookie_matches_state(state, expected_cookie):
-            raise MimoBalanceError("MiMo 余额 Cookie 已更新，已忽略旧查询结果", "cookie_changed")
-        state["auth_expired"] = True
-        state["error"] = clean_display_text(message, 300)
-        save_mimo_balance_state(state)
-        MIMO_BALANCE_CACHE["data"] = None
-        MIMO_BALANCE_CACHE["time"] = 0.0
-    return mimo_balance_snapshot(state)
-
-
-def save_successful_mimo_balance(result, expected_cookie=""):
-    with MIMO_BALANCE_LOCK:
-        state = load_mimo_balance_state()
-        if expected_cookie and not mimo_balance_cookie_matches_state(state, expected_cookie):
-            raise MimoBalanceError("MiMo 余额 Cookie 已更新，已忽略旧查询结果", "cookie_changed")
-        state["balance"] = {
-            "total_balance": str(result.get("total_balance", "")),
-            "currency": clean_single_line_value(result.get("currency", ""))[:20],
-            "updated_at": float(result.get("updated_at") or time.time()),
-        }
-        state["auth_expired"] = False
-        state["error"] = ""
-        save_mimo_balance_state(state)
-        snapshot = mimo_balance_snapshot(state)
-        MIMO_BALANCE_CACHE["time"] = time.time()
-        MIMO_BALANCE_CACHE["data"] = snapshot
-    return snapshot
-
-
-def mimo_balance_error_message(response):
-    if response.status_code == 404:
-        return "MiMo 余额接口地址不可用，请检查余额接口配置"
-    if response.status_code == 429:
-        return "MiMo 余额接口请求过于频繁，请稍后再试"
+def mimo_balance_snapshot(api_key):
+    if not api_key:
+        return None
     try:
-        payload = response.json()
-    except ValueError:
-        payload = {}
-    message = clean_display_text(payload.get("message") or payload.get("msg") or response.reason or "未知错误", 300)
-    return f"MiMo 余额查询失败：HTTP {response.status_code} {message}"
+        state = json.loads(MIMO_BALANCE_STATE_FILE.read_text(encoding="utf-8"))
+        # Legacy Cookie snapshots cannot be attributed to the configured API key.
+        if state["version"] != 2 or state["key_id"] != mimo_balance_key_id(api_key):
+            return None
+        balance = state["balance"]
+        return {
+            "total_balance": str(balance["total_balance"]),
+            "currency": str(balance["currency"]),
+            "updated_at": float(balance["updated_at"]),
+        }
+    except (OSError, ValueError, KeyError, TypeError, OverflowError):
+        return None
+
+
+def query_mimo_balance(api_key, timeout):
+    try:
+        response = requests.get(
+            MIMO_BALANCE_URL,
+            headers={"Authorization": f"Bearer {api_key}", "Accept": "application/json"},
+            timeout=min(int(timeout), 20),
+            allow_redirects=False,
+        )
+    except requests.Timeout as exc:
+        raise MimoBalanceError("查询超时，请检查服务器网络") from exc
+    except requests.RequestException as exc:
+        raise MimoBalanceError("网络错误，请检查服务器网络") from exc
+    if response.status_code in (401, 403):
+        raise MimoBalanceError("请检查 MiMo API Key 和查询权限", "invalid_key")
+    if response.status_code == 429:
+        raise MimoBalanceError("请求过于频繁，请稍后重新查询", "rate_limited")
+    if response.status_code != 200:
+        code = "temporary_failure" if response.status_code >= 500 else "request_failed"
+        raise MimoBalanceError(f"余额查询失败（HTTP {response.status_code}）", code)
+    try:
+        info = response.json()["balance_infos"][0]
+        currency = info["currency"]
+        total, frozen = info["total_available"], info["frozen_balance"]
+        if not re.fullmatch(r"[A-Z]{3}", currency) or not all(
+            re.fullmatch(r"-?[0-9]{1,20}(?:\.[0-9]{1,2})?", str(amount)) for amount in (total, frozen)
+        ):
+            raise ValueError
+        # MiMo includes frozen funds in total_available.
+        available = Decimal(str(total)) - Decimal(str(frozen))
+    except (ValueError, KeyError, IndexError, TypeError) as exc:
+        raise MimoBalanceError("余额接口返回数据不完整，请稍后重新查询", "invalid_response") from exc
+    return {"total_balance": f"{available:.2f}", "currency": currency, "updated_at": time.time()}
 
 
 def fetch_mimo_balance(config, force=False):
     settings = config["reader_tts"]
-    if not settings.get("api_key"):
-        raise RuntimeError("MiMo API Key 未配置")
-    balance_url = validate_mimo_balance_url(
-        settings.get("balance_url", DEFAULT_CONFIG["reader_tts"]["balance_url"]),
-        DEFAULT_CONFIG["reader_tts"]["balance_url"],
-    )
-    now = time.time()
-    state = load_mimo_balance_state()
-    if state.get("auth_expired") and not force:
-        return mimo_balance_snapshot(state)
-    with MIMO_BALANCE_LOCK:
-        cached = MIMO_BALANCE_CACHE["data"]
-        if not force and cached and now - MIMO_BALANCE_CACHE["time"] < MIMO_BALANCE_TTL:
+    api_key = settings["api_key"]
+    if urlparse(settings["base_url"]).hostname not in OFFICIAL_MIMO_TTS_HOSTS:
+        raise MimoBalanceError("自定义语音网关不支持官方余额查询", "unsupported_gateway")
+    if not api_key.startswith("sk-"):
+        raise MimoBalanceError("查询余额需要 sk- 开头的普通 MiMo API Key", "invalid_key")
+    key_id = mimo_balance_key_id(api_key)
+    if not MIMO_BALANCE_LOCK.acquire(blocking=False):
+        raise MimoBalanceError("正在查询余额，请稍后再试")
+    try:
+        cached = mimo_balance_snapshot(api_key)
+        if not force and cached and 0 <= time.time() - cached["updated_at"] < BALANCE_TTL:
             return cached
-        if not force and now - MIMO_BALANCE_CACHE["attempt_time"] < MIMO_BALANCE_RETRY_INTERVAL:
-            raise MimoBalanceError("MiMo 余额查询过于频繁，请稍后再试")
-        MIMO_BALANCE_CACHE["attempt_time"] = now
-    balance_cookie = normalize_mimo_balance_cookie(settings.get("balance_cookie", ""), strict=False)
-    if not balance_cookie:
-        raise MimoBalanceError(
-            "MiMo 余额 Cookie 未配置，请在听书配置里填写 platform.xiaomimimo.com 的 Cookie",
-            "missing_cookie",
-        )
-    headers = {
-        "Accept": "application/json, text/plain, */*",
-        "User-Agent": f"Mozilla/5.0 TransTools/{APP_VERSION}",
-        "Cookie": balance_cookie,
-        "Origin": "https://platform.xiaomimimo.com",
-        "Referer": "https://platform.xiaomimimo.com/",
-    }
-    try:
-        response = requests.get(
-            balance_url,
-            headers=headers,
-            timeout=min(int(settings.get("timeout", 30)), 20),
-            allow_redirects=False,
-        )
-    except requests.Timeout as exc:
-        raise MimoBalanceError("MiMo 余额查询超时，请检查服务器到小米平台的网络") from exc
-    except requests.RequestException as exc:
-        raise MimoBalanceError(f"MiMo 余额查询网络错误：{exc}") from exc
-    if response.status_code in {301, 302, 303, 307, 308, 401, 403}:
-        return mark_mimo_balance_auth_expired("MiMo 余额 Cookie 已过期，请更新 Cookie", balance_cookie)
-    if not response.ok:
-        message = mimo_balance_error_message(response)
-        auth_markers = ("login", "cookie", "auth", "登录", "登陆", "未认证", "凭证", "会话")
-        if response.status_code in {400, 419} and any(marker in message.lower() for marker in auth_markers):
-            return mark_mimo_balance_auth_expired("MiMo 余额 Cookie 已过期，请更新 Cookie", balance_cookie)
-        raise MimoBalanceError(message)
-    if "text/html" in response.headers.get("Content-Type", "").lower():
-        return mark_mimo_balance_auth_expired("MiMo 余额 Cookie 已过期，请更新 Cookie", balance_cookie)
-    try:
-        payload = response.json()
-    except ValueError as exc:
-        raise MimoBalanceError("MiMo 余额接口返回内容不是 JSON") from exc
-    if payload.get("code") not in (None, 0, "0"):
-        message = payload.get("message") or payload.get("msg") or "未知错误"
-        normalized_message = str(message).lower()
-        auth_markers = ("login", "cookie", "auth", "登录", "登陆", "未认证", "凭证", "会话")
-        if str(payload.get("code")) in {"401", "403"} or any(marker in normalized_message for marker in auth_markers):
-            return mark_mimo_balance_auth_expired("MiMo 余额 Cookie 已过期，请更新 Cookie", balance_cookie)
-        raise MimoBalanceError(f"MiMo 余额查询失败：{message}")
-    result = normalize_balance_payload(payload, now, MIMO_BALANCE_TTL)
-    if not result.get("total_balance") or not result.get("currency"):
-        raise MimoBalanceError("MiMo 余额接口返回数据不完整，请稍后重试")
-    result = save_successful_mimo_balance(result, balance_cookie)
-    return result
-
-
-def mimo_balance_http_status(error):
-    if isinstance(error, MimoBalanceError) and error.code == "missing_cookie":
-        return 400
-    message = str(error)
-    if "过于频繁" in message:
-        return 429
-    if "Cookie" in message or "未配置" in message or "接口地址" in message or "返回数据不完整" in message:
-        return 400
-    return 502
+        now = time.monotonic()
+        if (not force and MIMO_BALANCE_ATTEMPT["key_id"] == key_id
+                and now - MIMO_BALANCE_ATTEMPT["time"] < BALANCE_RETRY_INTERVAL):
+            raise MimoBalanceError("查询过于频繁，请稍后再试")
+        MIMO_BALANCE_ATTEMPT.update(key_id=key_id, time=now)
+        balance = query_mimo_balance(api_key, settings["timeout"])
+        with CONFIG_IO_LOCK:
+            current = load_config()["reader_tts"]
+            if current["api_key"] != api_key or current["base_url"] != settings["base_url"]:
+                raise MimoBalanceError("听书配置已更新，请重新查询", "config_changed")
+            write_json_atomic(MIMO_BALANCE_STATE_FILE, {"version": 2, "key_id": key_id, "balance": balance}, indent=2)
+        return balance
+    finally:
+        MIMO_BALANCE_LOCK.release()
 
 
 def deepseek_system_prompt(style):
@@ -7777,11 +7851,15 @@ def api_reader_mimo_balance():
     try:
         force = request.args.get("force", "").lower() in {"1", "true", "yes"}
         balance = fetch_mimo_balance(config, force=force)
-        return jsonify({"ok": True, "balance": balance})
-    except Exception as exc:
-        app.logger.warning("mimo balance failed ip=%s error=%s", request.remote_addr, exc)
-        code = exc.code if isinstance(exc, MimoBalanceError) else "temporary_failure"
-        return jsonify({"error": str(exc), "code": code, "balance": mimo_balance_snapshot()}), mimo_balance_http_status(exc)
+        remaining = math.ceil(balance["updated_at"] + BALANCE_TTL - time.time())
+        return jsonify({"ok": True, "balance": balance, "refresh_after": max(1, min(remaining, BALANCE_TTL))})
+    except MimoBalanceError as exc:
+        status = {"invalid_key": 400, "unsupported_gateway": 400, "rate_limited": 429, "config_changed": 409}
+        balance = mimo_balance_snapshot(load_config()["reader_tts"]["api_key"])
+        return jsonify({"error": str(exc), "code": exc.code, "balance": balance}), status.get(exc.code, 502)
+    except Exception:
+        app.logger.warning("mimo balance failed ip=%s", request.remote_addr)
+        return jsonify({"error": "余额查询失败，请检查服务配置", "code": "request_failed"}), 502
 
 
 @app.route("/api/reader/playback-events", methods=["POST"])
@@ -8799,7 +8877,9 @@ def api_book_chapter(book_id, chapter_index):
         return jsonify({"error": "unauthorized"}), 401
     try:
         book = read_book_record(book_id)
-        return jsonify(chapter_payload(book, chapter_index))
+        result = chapter_payload(book, chapter_index)
+        apply_epub_display(book, chapter_index, result["chapter"])
+        return jsonify(result)
     except FileNotFoundError as exc:
         return jsonify({"error": str(exc)}), 404
     except Exception as exc:

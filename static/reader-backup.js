@@ -108,6 +108,9 @@
       return post(`${root}/${id}`, { ...data, password });
     }
   }
+  function bookLabel(book) {
+    return book.format ? `${String(book.format).toUpperCase()} · ${book.title}` : book.title;
+  }
   function bookHeader(book, options) {
     const head = node('div', null, 'backup-book-head backup-selection-head');
     const available = () => [...options.querySelectorAll('input:not(:disabled)')];
@@ -125,7 +128,7 @@
     }
     options.addEventListener('change', update);
     update();
-    head.append(node('strong', book.title), toggle);
+    head.append(node('strong', bookLabel(book)), toggle);
     return head;
   }
   function estimate() {
@@ -171,7 +174,7 @@
       actions.append(button('删除', () => remove(job), 'ghost danger')); head.append(actions); row.append(head);
       const hours = Math.max(0, Math.ceil((job.expires_at * 1000 - Date.now()) / 3600000));
       row.append(node('p', `${job.kind === 'upload' ? '上传文件' : '服务器备份'}${job.encrypted ? ' · 已加密' : ''} · ${size(job.size)} · 约 ${hours} 小时后删除${job.status === 'error' ? ' · ' + job.message : ''}`));
-      for (const book of job.contents || []) row.append(node('p', `${book.title} · ${book.items.map(k => labels[k]).join(' / ')}`));
+      for (const book of job.contents || []) row.append(node('p', `${bookLabel(book)} · ${book.items.map(k => labels[k]).join(' / ')}`));
       const toolItems = new Set((job.tool_contents || []).flatMap(tool => tool.items));
       row.append(node('p', job.contents?.length || job.tool_contents?.length
         ? `工具配置：${toolItems.has('settings') ? '有' : '无'} · 服务凭据：${toolItems.has('credentials') ? '有（已加密）' : '无'}`
@@ -223,7 +226,7 @@
     const descriptions = tool.items.map(item => `${toolLabels[item]}：${tool.changed[item] ? '与当前不同' : '与当前一致'}`);
     row.append(node('p', descriptions.join(' · ')));
     if (tool.items.includes('credentials')) row.append(node('p', `备份含 ${tool.credential_count} 项已配置凭据；恢复时包括覆盖为空的凭据。`));
-    const names = { enabled:'启用', base_url:'API 地址', endpoint:'服务地址', model:'模型', temperature:'温度', thinking:'思考模式', reasoning_effort:'推理强度', timeout:'超时（秒）', style:'翻译风格', cache_limit:'缓存上限', provider:'服务商', balance_url:'余额地址', voice_id:'音色', format:'音频格式', style_prompt:'朗读提示', chunk_chars:'单句字符', cache_enabled:'音频缓存', reuse_deepseek:'沿用翻译 API', qps:'最大 QPS', retention_days:'任务保留天数（0 为永久）', enhance_compatibility:'兼容模式', pool_size:'并发 Worker', json_mode:'JSON 模式', ocr:'OCR', no_watermark:'无水印', disable_glossary:'禁用术语提取', translate_table_text:'翻译表格', rich_text:'保留富文本', skip_last_pages:'跳过末尾页数' };
+    const names = { enabled:'启用', base_url:'API 地址', endpoint:'服务地址', model:'模型', temperature:'温度', thinking:'思考模式', reasoning_effort:'推理强度', timeout:'超时（秒）', style:'翻译风格', cache_limit:'缓存上限', provider:'服务商', voice_id:'音色', format:'音频格式', style_prompt:'朗读提示', chunk_chars:'单句字符', cache_enabled:'音频缓存', reuse_deepseek:'沿用翻译 API', qps:'最大 QPS', retention_days:'任务保留天数（0 为永久）', enhance_compatibility:'兼容模式', pool_size:'并发 Worker', json_mode:'JSON 模式', ocr:'OCR', no_watermark:'无水印', disable_glossary:'禁用术语提取', translate_table_text:'翻译表格', rich_text:'保留富文本', skip_last_pages:'跳过末尾页数' };
     if (tool.items.includes('settings')) {
       const details = node('details', null, 'backup-tool-details'); details.append(node('summary', '查看备份配置'));
       for (const [section, values] of Object.entries(tool.settings)) {

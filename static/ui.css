@@ -777,7 +777,7 @@ html:not(.keyboard-navigation) .home-body :is(button, a):focus {
   .app-body #settingsDialog label,
   .reader-body :is(
   .setting-row, .setting-check, .tts-settings-grid label,
-  .book-metadata-field, .offline-range-field, .mimo-cookie-field,
+  .book-metadata-field, .offline-range-field,
   .sleep-custom
   ),
   .ui-text-panel label {

@@ -369,9 +369,12 @@ DeepSeek (¥xx.xx · 02:31)
 - 最多允许 2 本书同时导入解析。
 - EPUB 导入时只建立目录和索引，章节按需解析并缓存，降低导入等待和内存占用。
 - EPUB 会限制解压后总大小，避免异常文件占用过多资源。
-- EPUB 支持读取封面和正文图片。
+- EPUB 支持封面、正文插图和独立图片页，保留常见标题、缩进、引用、字色和上下标。点击可识别的注释上标即可查看注释，关闭后留在正文原处。
+- EPUB 在线听书和离线生成默认跳过已识别的注释正文与引用编号，保留普通列表、数学上标和无法确认的内容。原书、阅读进度和书签不变。已生成的音频不会被改写，朗读内容变化的播放包可能需要联网重新生成。
+- 已导入的 EPUB 重新打开章节即可使用新版显示，无需重新导入。显示效果取决于原书标记，支持同章和跨章节的注释链接、带圈编号的列表注释，以及指向独立注释文件的链接。新导入时会合并指向同一位置的目录项，跳过文末空分页，已导入书籍保留原目录。
 - TXT 会智能识别章节；书籍管理中可重新解析，TXT 还支持清除目录信息后作为全文阅读。
 - TXT 在新导入或主动重新解析时，会从文件名和正文开头的“作者：…”信息识别作者；书名和作者都可以在书籍管理中手动修改，手动作者不会被重新解析覆盖。
+- 书籍管理、阅读统计和备份恢复列表会标出每本书的格式（TXT、EPUB 或 PDF）。
 - 书籍管理中的 TXT 目录支持改名、添加和删除；EPUB 目录来自书籍自身的 nav/spine，可在管理中查看但不直接改写，避免章节资源和图片引用错位。
 - PDF 提取文本供阅读，不保留原版式；扫描版没有文本层时无法直接阅读。阅读导入最多 5,000 页，总提取文本上限为 300 万字符。
 - PDF 使用独立、串行的受限解析进程，默认地址空间上限 800 MiB、超时 90 秒。
@@ -440,7 +443,6 @@ https://mimo.xiaomi.com/mimo-v2-5-tts
 - 启用或关闭听书
 - MiMo API Key
 - 查看接口地址（地址只能由服务器 `.env` 修改）
-- 余额 Cookie（通过独立“配置Cookie”弹窗更新）
 - 模型
 - 音色
 - 单句最大字符数
@@ -478,16 +480,10 @@ mimo-v2.5-tts
 
 #### MiMo 余额
 
-- 听书页面会显示 MiMo 余额和最后更新时间，并提供“配置Cookie”“MiMo控制台”和“重新查询”按钮。
-- 余额查询通过后端代理请求 `MIMO_BALANCE_URL`。
-- 前端不会获得 MiMo API Key 或已保存的余额 Cookie。
-- 余额 Cookie 通过独立弹窗更新，保存后立即查询余额。
-- 用户可以粘贴完整 Cookie，但后端只保留 `api-platform_serviceToken`、`userId`、`api-platform_ph` 和 `api-platform_slh` 四个白名单字段；前两个字段必须存在。
-- Cookie 通常会随小米网页登录态变化而失效。确认失效后会保留并持久化最后一次成功余额，标记“数据已过期”，同时暂停自动查询；更新 Cookie 后会立即查询并恢复刷新。
-- 后端不主动定时查询余额；只有前端页面请求时才会查询。
-- 余额查询成功后缓存 15 分钟；自动查询失败后等待 15 秒再重试，手动“重新查询”会立即结束倒计时并直接查询。
-- Cookie 未过期时，临时查询失败会保留已有余额，显示具体原因和 15 秒重试倒计时。
-- Cookie、配置、请求过快和上游网络错误会区分返回，便于判断是否需要更新 Cookie。
+- 启用听书并配置普通 MiMo API Key（`sk-` 开头）后，服务端通过[小米官方余额接口](https://mimo.mi.com/docs/zh-CN/api/asset/balance-get)查询，无需网页登录 Cookie。Token Plan 密钥和自定义语音网关不支持此查询。
+- 页面显示扣除冻结金额后的可用余额（`total_available - frozen_balance`）和上次更新时间，可点击“重新查询”立即刷新。
+- 余额按密钥缓存 15 分钟。读书页可见时到期自动查询，切回页面时若已到期则立即查询。临时网络故障会保留上次成功结果，15 秒后重试一次。密钥或权限错误会暂停自动查询，请检查密钥后保存或手动重新查询。
+- 升级后旧的 `MIMO_BALANCE_URL` 不再生效。首次成功查询后，新的余额记录会覆盖旧状态文件中的 Cookie。恢复旧备份时会忽略余额地址和 Cookie。
 
 ### 听书缓存
 
@@ -648,8 +644,8 @@ tail -f logs/app.log
 - 登录密码不会返回前端。
 - 修改总入口密码必须先验证当前密码，新旧密码不能相同；连续验证失败会触发限速。
 - 在线翻译与听书 API Key 保存到 `.env`；PDF 独立 Key 保存到 `pdf_data/config.json`。
-- MiMo 余额 Cookie 不从 `.env` 读取或写入，只保留四个白名单字段，与最后成功余额和过期状态一起保存在私有的 `config/mimo_balance_state.json` 中。
-- 服务端不向浏览器返回真实 Key 或已保存的余额 Cookie；配置页只显示状态，Key 留空不修改。
+- MiMo 余额和密钥指纹保存在私有的 `config/mimo_balance_state.json` 中。
+- 服务端不向浏览器返回真实 Key，配置页只显示状态，Key 留空不修改。
 - `.env` 写入会清洗换行，避免注入额外环境变量。
 - `.env`、应用密钥、MiMo 余额状态、翻译缓存、PDF 配置与文件、书籍和音频缓存使用私有权限；它们仍属于服务器敏感数据，不应公开、备份到不可信位置或提交到 Git。
 - Session Cookie 设置了 `HttpOnly` 和 `SameSite=Lax`。
@@ -664,7 +660,7 @@ tail -f logs/app.log
 - 书籍导入只写入 `reader_data/books/<book_id>`，`book_id` 限制为 32 位十六进制字符串。
 - 书籍导入限制文件大小和扩展名，EPUB 解析限制解压总量和单图片大小，降低异常文件消耗资源的风险。
 - EPUB 图片资源只允许读取书籍 EPUB 内部的图片文件，并限制单图大小。
-- EPUB 不执行书内脚本，只提取文本和图片。
+- EPUB 只提取文本、书内图片引用和允许的排版信息，不执行书内脚本或直接加载书内样式表。
 - DeepSeek 和 MiMo 的自定义接口地址默认关闭；即使在服务器开启，也会拒绝本机、内网、保留地址，不跟随上游重定向，并且浏览器无权修改地址，降低 SSRF 和 API Key 外泄风险。
 - EPUB 限制文件数和解压大小，拒绝实体声明和内部 DTD，不请求外部 DTD；阅读导入的 PDF 限制页数和提取文本量。
 - PDF 翻译仅接入明确配置的内网、回环或 Tailscale IP 地址，不跟随重定向。该服务会收到文档和 DeepSeek Key，应独立保护其访问权限。
@@ -704,7 +700,7 @@ tail -f logs/app.log
 | `DEEPSEEK_BASE_URL` / `DEEPSEEK_MODEL` | 文本翻译的 API 地址与初始模型，示例使用官方接口 |
 | `ALLOW_CUSTOM_DEEPSEEK_BASE_URL` | 默认 `false`；自定义文本翻译网关需显式开启，详见 [DeepSeek 配置和安全](#deepseek-配置和安全) |
 | `MIMO_API_KEY` | MiMo API Key，可在听书设置中填写 |
-| `MIMO_TTS_BASE_URL` / `MIMO_BALANCE_URL` | MiMo 语音与余额接口，示例使用官方地址 |
+| `MIMO_TTS_BASE_URL` | MiMo 语音接口，示例使用官方地址 |
 | `MIMO_TTS_MODEL` / `MIMO_TTS_VOICE` | 初始听书模型与音色，示例为 `mimo-v2.5-tts`、冰糖 |
 | `MIMO_TTS_STYLE_PROMPT` | 初始朗读风格提示词 |
 | `ALLOW_CUSTOM_MIMO_BASE_URL` | 默认 `false`；自定义 MiMo 网关需显式开启 |
@@ -752,6 +748,7 @@ sudo systemctl status trans --no-pager
 ```text
 app.py                             应用入口、登录安全、在线翻译、阅读与听书
 reader_search.py                   书籍正文搜索与索引
+reader_epub.py                     EPUB 阅读排版、注释与字色
 reader_pdf.py                      PDF 阅读导入的独立受限解析进程
 reader_backup.py                   备份项目、文件管理与选择恢复
 backup_settings.py                 工具配置与凭据的备份恢复
@@ -774,7 +771,7 @@ config/
   secret_key                       自动生成的会话签名密钥
   security.json                    2FA、通行密钥、登录设备及验证状态（私有）
   deepseek_cache.sqlite3            文本翻译缓存
-  mimo_balance_state.json          MiMo 余额、过期状态及余额 Cookie
+  mimo_balance_state.json          MiMo 可用余额、更新时间及密钥指纹
 reader_data/
   backups/                         服务器备份与上传的临时文件
   books.json                       书架索引
@@ -798,7 +795,7 @@ logs/app.log                       应用日志（自动轮转）
 提交前可运行：
 
 ```bash
-.venv/bin/python -m py_compile app.py reader_search.py reader_pdf.py reader_backup.py backup_settings.py backup_crypto.py pdf_translation.py scripts/migrate_wav_cache_to_m4a.py
+.venv/bin/python -m py_compile app.py reader_search.py reader_epub.py reader_pdf.py reader_backup.py backup_settings.py backup_crypto.py pdf_translation.py scripts/migrate_wav_cache_to_m4a.py
 .venv/bin/python -m unittest discover -s tests -v
 node --test tests/*.test.js  # 需 Node.js 18 或以上
 for file in static/*.js; do node --check "$file"; done  # 需安装 Node.js

@@ -1,0 +1,149 @@
+"""Presentation must preserve the canonical sentences and cached chapter data."""
+import unittest
+from unittest.mock import patch
+import zipfile
+
+from app_fixture import isolated_app
+
+
+class EpubDisplayTests(unittest.TestCase):
+    def setUp(self):
+        self.b = self.enterContext(isolated_app())
+        self.b.app.testing = True
+        self.enterContext(patch.object(self.b, "schedule_tts_cache_stats_refresh"))
+        self.enterContext(patch.object(self.b, "require_auth", return_value=True))
+        self.book = {"id": "1" * 32, "title": "试读", "format": "epub", "stored_name": "test.epub",
+                     "content_revision": "rev1", "chapters": [{"title": "第一章", "href": "one.htm"}]}
+        self.b.write_book_record(self.book)
+        self.source = self.b.book_dir(self.book["id"]) / "test.epub"
+        self.client = self.b.app.test_client()
+
+    def display(self, body):
+        with zipfile.ZipFile(self.source, "w") as zf:
+            zf.writestr("META-INF/container.xml", '<container><rootfile full-path="book.opf"/></container>')
+            zf.writestr("book.opf", '<package><manifest><item id="a" href="art.htm" media-type="text/html"/>'
+                        '<item id="b" href="one.htm" media-type="text/html"/></manifest>'
+                        '<spine><itemref idref="a"/><itemref idref="b"/></spine></package>')
+            zf.writestr("art.htm", '<svg><image xlink:href="art.jpg"/></svg>')
+            zf.writestr("art.jpg", b"test-only")
+            zf.writestr("notes.xhtml", '<aside id="n" role="doc-footnote"><p>跨文件注释。</p></aside>')
+            zf.writestr("style.css", ".ref {vertical-align:super} .title {color:#369; text-align:center}")
+            zf.writestr("one.htm", '<head><link href="style.css" rel="stylesheet"/></head><body>' + body + '</body>')
+        with self.b.app.test_request_context():
+            original = self.b.chapter_payload(self.book, 0, include_book=False)["chapter"]
+        cache = self.b.book_chapter_cache_path(self.book["id"], 0)
+        previous = cache.read_bytes()
+        result = self.client.get(f'/api/books/{self.book["id"]}/chapters/0').json["chapter"]
+        self.assertEqual(previous, cache.read_bytes())
+        def sentences(chapter):
+            return [(s["index"], s["text"]) for p in chapter["paragraphs"] for s in p.get("sentences", [])]
+        self.assertEqual(sentences(original), sentences(result))
+        self.assertNotIn("runs", str(original))
+        self.assertTrue(result["paragraphs"][0]["src"].endswith("/art.jpg"))
+        return result, [run for p in result["paragraphs"] for s in p.get("sentences", []) for run in s.get("runs", [])]
+
+    def test_repeated_markers_and_images(self):
+        result, runs = self.display(
+            '<p>正文<sup><small>①</small></sup>。</p><ul><li>① 第一条</li></ul>'
+            '<img src="art.jpg"/><p>下段<sup>①</sup>。</p><li>① 第二条</li>'
+            '<svg><image xlink:href="art.jpg"/></svg><img src="https://example.org/ext.jpg"/>')
+        self.assertEqual([result["notes"][r["note"]] for r in runs if "note" in r], ["① 第一条", "① 第二条"])
+        self.assertEqual(sum(row.get("type") == "image" for row in result["paragraphs"]), 3)
+
+    def test_backlinks_superscripts_and_safe_colors(self):
+        result, runs = self.display(
+            '<h2 class="title">章名</h2><p>数量10<sup>15</sup><a class="ref" id="r" href="#n">①</a>。</p>'
+            '<p><a id="n" href="#r">①</a> 解释</p><span style="color:rgb(150, 20, 30)">强调</span>'
+            '<script>unsafe()</script><span style="color:url(unsafe)">文字</span>')
+        self.assertEqual(result["notes"], ["①解释"])
+        self.assertEqual([r["text"] for r in runs if "note" in r], ["①"])
+        self.assertTrue(any(r["text"] == "15" and "sup" in r["styles"] for r in runs))
+        self.assertIn("color-336699", str(runs))
+        self.assertIn("color-96141e", str(runs))
+        self.assertNotIn("unsafe", str(result))
+
+    def speech(self, result):
+        with patch.object(self.b, "parse_epub_layout", side_effect=AssertionError("unexpected second parse")):
+            chapter = self.b.tts_offline_chapter_data(self.book, 0, self.b.DEFAULT_CONFIG["reader_tts"])
+        spoken = [(s["index"], s["text"]) for s in chapter["sentences"]]
+        expected = [(s["index"], s.get("tts_text", s["text"])) for p in result["paragraphs"]
+                    for s in p.get("sentences", []) if s.get("tts_text", s["text"])]
+        self.assertEqual(spoken, expected)
+        return spoken
+
+    def test_only_confirmed_notes_are_silent(self):
+        result, _ = self.display(
+            '<p>正文<sup>①</sup>继续。</p><ul><li>① 注释。</li></ul>'
+            '<ul><li>① 普通列表。</li></ul><p>未配对<sup>②</sup>与10<sup>15</sup>。</p>'
+            '<ol><li>② 正文项目。</li></ol><p><a href="#chapter">①</a>跨节。</p>'
+            '<h2 id="chapter">① 第一章</h2>')
+        self.assertEqual(self.speech(result), [(0, "正文继续。"), (2, "① 普通列表。"),
+                         (3, "未配对②与1015。"), (4, "② 正文项目。"), (5, "①跨节。"), (6, "① 第一章")])
+
+    def test_standalone_anchor_and_multiple_note_paragraphs(self):
+        result, _ = self.display(
+            '<p>正文<a href="#fn" epub:type="noteref">1</a>继续。</p>'
+            '<a id="fn"></a><aside epub:type="footnote"><p>第一段。</p><p>第二段。</p></aside>'
+            '<p>下段<a href="#other" class="ref">②</a>。</p><p><a id="other"></a>② 解释。</p>'
+            '<p>保留正文。</p>')
+        self.assertEqual(result["notes"], ["第一段。\n第二段。", "② 解释。"])
+        self.assertEqual(self.speech(result), [(0, "正文继续。"), (3, "下段。"), (5, "保留正文。")])
+
+    def test_svg_stays_after_text_or_inside_sentence(self):
+        result, runs = self.display('<p>段首<svg><image href="art.jpg"/></svg>段尾。</p>'
+                                    '<p>末段。<svg><image href="art.jpg"/></svg></p>')
+        self.assertEqual([r.get("image", r["text"]).split("/")[-1] for r in runs], ["段首", "art.jpg", "段尾。"])
+        self.assertEqual(result["paragraphs"][-1]["type"], "image")
+        self.assertEqual(self.speech(result), [(0, "段首段尾。"), (1, "末段。")])
+
+    def test_parentheses_numeric_backlinks_and_external_footnote(self):
+        result, _ = self.display(
+            '<p>开头<sup><small id="r"><a href="one.htm#fn">(1)</a></small></sup>末尾。</p>'
+            '<p id="fn"><a href="#r">(1)</a> 解释。</p>'
+            '<p>附注<a epub:type="noteref" href="notes.xhtml#n">[2]</a>。</p>'
+            '<p>指数10<sup><a href="#other">2</a></sup>。</p><p id="other">2 普通章节内容。</p>')
+        self.assertEqual(result["notes"], ["(1)解释。", "跨文件注释。"])
+        spoken = self.b.tts_offline_chapter_data(self.book, 0, self.b.DEFAULT_CONFIG["reader_tts"])
+        self.assertEqual("".join(s["text"] for s in spoken["sentences"]), "开头末尾。附注。指数102。2 普通章节内容。")
+
+    def test_duplicate_and_trailing_toc_targets_preserve_content(self):
+        blocks = self.b.extract_html_content_blocks('<p>开头</p><p id="next">后文</p><div id="end"></div>', "one.htm")
+        entries = [{"fragment": f, "title": "标题"} for f in ("", "", "missing", "next", "end", "end")]
+        chapters = self.b.epub_document_chapters(entries, blocks)
+        self.assertEqual([(c["fragment"], c["end_fragment"]) for c in chapters], [("", "next"), ("next", "")])
+        self.assertEqual([c["char_count"] for c in chapters], [2, 2])
+        old = dict(self.book, chapters=entries, progress={"chapter": 4, "sentence": 0})
+        self.assertEqual(self.b.remap_book_progress(old, {"chapters": chapters + [{"href": "other"}]})["chapter"], 1)
+
+    def test_epub_backup_survives_lazy_parse_and_restore(self):
+        service = self.b.app.extensions["reading_backups"]
+        self.b.upsert_book_index(self.book)
+        self.display('<h2>原文中的不同标题</h2><p>正文<sup>①</sup>。</p><li>① 解释。</li>')
+        stored = self.b.read_book_record(self.book["id"])
+        self.assertEqual(stored["chapters"][0]["title"], self.book["chapters"][0]["title"])
+        settings = self.b.DEFAULT_CONFIG["reader_tts"]
+        profile = self.b.tts_offline_profile_key(settings)
+        with self.b.app.test_request_context():
+            chapter = self.b.tts_offline_chapter_data(stored, 0, settings)
+        sentence = chapter["sentences"][-1]
+        self.assertEqual(sentence["text"], "正文。")
+        self.b.ensure_private_directory(self.b.TTS_CACHE_DIR)
+        audio = self.b.tts_cache_path(sentence["cache_key"], "m4a")
+        audio.write_bytes(b"test-audio")
+        self.b.save_tts_offline_ref(stored["id"], chapter, sentence, profile, "m4a", size_bytes=10)
+        job = service.new("selected")
+        service.export(job, {self.book["id"]: ["source", "reading", "audio"]})
+        audio.unlink()
+        service.preview(job)
+        self.assertEqual(service.public(job)["contents"][0]["format"], "epub")
+        self.assertTrue(job["books"][0]["compatible"])
+        self.enterContext(patch.object(self.b, "invalidate_tts_cache_stats"))
+        service.restore(job, self.book["id"], job["books"][0]["token"], True)
+        restored = self.b.read_book_record(self.book["id"])
+        with self.b.app.test_request_context():
+            chapter = self.b.tts_offline_chapter_data(restored, 0, settings)
+        self.assertEqual(self.b.valid_tts_offline_sentence_indexes(restored["id"], chapter, profile), {sentence["index"]})
+        self.assertNotEqual(restored["content_revision"], self.book["content_revision"])
+        result = self.client.get(f'/api/books/{self.book["id"]}/chapters/0').json["chapter"]
+        self.assertEqual(result["notes"], ["① 解释。"])
+        self.assertNotIn("tts_text", self.b.book_record_path(self.book["id"]).read_text())

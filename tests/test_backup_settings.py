@@ -137,11 +137,8 @@ class ToolBackupTests(unittest.TestCase):
         self.assertEqual(self.pdf.config()['endpoint'], 'http://127.0.0.1:30215')
 
     def test_unselected_sections_and_failed_writes_preserve_current_configuration(self):
-        cookie = 'api-platform_serviceToken=test-cookie; userId=test-user'
-        self.b.save_mimo_balance_cookie(cookie)
         job = self.archive({'tts': ['settings', 'credentials']}, self.password)
         self.b.save_dotenv_values({'MIMO_API_KEY': 'replacement-key', 'MIMO_TTS_VOICE': '茉莉'})
-        self.b.save_mimo_balance_cookie('')
         self.service.compare(job, self.password)
         before = self.b.load_config()
         env = (self.b.BASE_DIR / '.env').read_bytes()
@@ -152,7 +149,18 @@ class ToolBackupTests(unittest.TestCase):
         self.assertEqual((self.b.BASE_DIR / '.env').read_bytes(), env)
         self.restore(job, 'tts', ['settings', 'credentials'], self.password)
         self.assertEqual(self.b.load_config()['reader_tts']['voice_id'], '冰糖')
-        self.assertIn('test-cookie', self.b.load_config()['reader_tts']['balance_cookie'])
+        self.assertEqual(self.b.load_config()['reader_tts']['api_key'], 'tts-test-secret')
+
+    def test_legacy_tts_backup_discards_console_credentials(self):
+        selected = {'tts': ['settings', 'credentials']}
+        tools = self.service.tools
+        data = tools.snapshot(selected)
+        self.assertNotIn('balance_cookie', str(data))
+        for item in ('settings', 'bindings'):
+            data['tts'][item]['reader_tts']['balance_url'] = 'https://platform.xiaomimimo.com/api/v1/balance'
+        data['tts']['credentials']['reader_tts']['balance_cookie'] = 'old-cookie'
+        tools.validate(data, selected)
+        self.assertEqual(data, tools.snapshot(selected))
 
     def test_api_rejects_unencrypted_secrets_and_requests_password_on_upload(self):
         self.enterContext(patch.object(self.b, 'require_auth', return_value=True))

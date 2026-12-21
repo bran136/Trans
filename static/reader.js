@@ -56,7 +56,7 @@ const readerState = {
   offlineDownloadWakeLockWanted: false,
   mimoBalance: null,
   mimoBalanceError: "",
-  mimoBalanceLoadedAt: 0,
+  mimoBalanceRefreshAt: 0,
   mimoBalanceRetryAt: 0,
   mimoBalanceTimer: null,
   mimoBalanceRetryTimer: null,
@@ -612,7 +612,7 @@ function chapterSentenceTextMap(chapter) {
   (chapter?.paragraphs || []).forEach((paragraph) => {
     if (paragraph?.type === "image") return;
     (paragraph?.sentences || []).forEach((sentence) => {
-      result.set(Number(sentence.index), normalizedOfflineTtsText(sentence.text));
+      result.set(Number(sentence.index), normalizedOfflineTtsText(sentence.tts_text ?? sentence.text));
     });
   });
   return result;
@@ -1151,6 +1151,10 @@ function formatProgress(book) {
   return `第 ${Number(progress.chapter || 0) + 1} / ${book.chapter_count} 章`;
 }
 
+function bookFormatPrefix(book) {
+  return book.format ? `${String(book.format).toUpperCase()} · ` : "";
+}
+
 function formatBookAuthor(book) {
   return book.author || "作者未知";
 }
@@ -1570,7 +1574,7 @@ function renderStatistics() {
         <i style="width: ${progressPercent}%"></i>
       </div>
       <div class="statistics-book-meta">
-        <span>${escapeHtml(formatProgress(book))}</span>
+        <span>${escapeHtml(bookFormatPrefix(book) + formatProgress(book))}</span>
         <span>最近打开 ${escapeHtml(formatBookLastOpened(book))}</span>
       </div>
       <button class="statistics-audio" type="button" aria-label="${escapeAttribute(`管理《${book.title}》的音频缓存`)}">
@@ -1607,7 +1611,7 @@ function renderManageBooks() {
     row.innerHTML = `
       <div>
         <strong>${escapeHtml(book.title)}</strong>
-        <span>${escapeHtml(formatBookAuthor(book))} · ${formatProgress(book)}</span>
+        <span>${escapeHtml(bookFormatPrefix(book) + formatBookAuthor(book))} · ${formatProgress(book)}</span>
       </div>
       <div class="manage-book-actions">
         ${book.format === "txt" ? '<button type="button" data-action="clear-toc">清除目录</button>' : '<span class="manage-action-spacer"></span>'}
@@ -2407,7 +2411,11 @@ async function loadChapter(chapterIndex, sentenceIndex = 0, expectedRevision = n
   renderChapter(data.chapter);
   highlightSentence(sentenceIndex, false);
   readerState.progressSentence = readerState.currentSentence;
-  scrollActiveSentence("instant");
+  if (data.chapter.epub && !readerState.currentSentence && data.chapter.paragraphs[0]?.type === "image") {
+    $("bookContent").scrollTop = 0;
+  } else {
+    scrollActiveSentence("instant");
+  }
   if (data.book.progress?.percent === 100 && data.book.progress.chapter === readerState.currentChapter
       && data.book.progress.sentence === readerState.currentSentence) readerState.chapterComplete = true;
   saveProgressSoon();
@@ -2417,7 +2425,48 @@ async function loadChapter(chapterIndex, sentenceIndex = 0, expectedRevision = n
   return true;
 }
 
+function renderEpubSentence(span, sentence, notes) {
+  for (const run of sentence.runs) {
+    if (run.image) {
+      const image = document.createElement("img");
+      image.className = "epub-inline-image";
+      image.alt = "插图";
+      image.loading = "lazy";
+      image.src = run.image;
+      span.appendChild(image);
+      continue;
+    }
+    const note = notes[run.note];
+    const piece = document.createElement(note ? "button" : "span");
+    piece.textContent = run.text;
+    for (const style of run.styles) {
+      if (/^color-[0-9a-f]{6}$/.test(style)) {
+        if (!note) {
+          piece.style.setProperty("--epub-color", "#" + style.slice(6));
+          piece.classList.add("epub-color");
+        }
+      } else {
+        piece.classList.add(`epub-${style}`);
+      }
+    }
+    if (note) {
+      piece.type = "button";
+      piece.classList.add("epub-reference");
+      piece.setAttribute("aria-label", `查看注释 ${run.text}`);
+      piece.setAttribute("aria-haspopup", "dialog");
+      piece.addEventListener("click", (event) => {
+        event.stopPropagation();
+        $("epubNoteText").textContent = note;
+        openReaderDialog($("epubNoteDialog"));
+        $("epubNoteText").scrollTop = 0;
+      });
+    }
+    span.appendChild(piece);
+  }
+}
+
 function renderChapter(chapter) {
+  if ($("epubNoteDialog")?.open) $("epubNoteDialog").close();
   readerState.currentChapterData = chapter;
   readerState.displayedBookId = readerState.currentBookId;
   const content = $("bookContent");
@@ -2435,7 +2484,8 @@ function renderChapter(chapter) {
   const title = document.createElement("h2");
   title.className = "chapter-title";
   title.textContent = chapter.title;
-  content.appendChild(title);
+  const firstText = chapter.paragraphs.find((row) => row.sentences);
+  if (!chapter.epub || !firstText?.layout?.includes("heading")) content.appendChild(title);
   chapter.paragraphs.forEach((paragraph) => {
     if (paragraph.type === "image") {
       const figure = document.createElement("figure");
@@ -2449,23 +2499,34 @@ function renderChapter(chapter) {
       hasRenderableContent = true;
       return;
     }
-    const p = document.createElement("p");
-    p.className = "reader-paragraph";
+    const continued = chapter.epub && paragraph.continued && content.lastElementChild?.matches(".reader-paragraph");
+    const p = continued ? content.lastElementChild : document.createElement("p");
+    if (!continued) {
+      p.className = "reader-paragraph";
+      if (chapter.epub) {
+        paragraph.layout?.forEach((style) => p.classList.add(`epub-${style}`));
+        if (paragraph.layout?.includes("heading")) {
+          p.setAttribute("role", "heading");
+          p.setAttribute("aria-level", "2");
+        }
+      }
+    }
     paragraph.sentences.forEach((sentence) => {
       const span = document.createElement("span");
       span.className = "reader-sentence";
       span.dataset.index = sentence.index;
-      span.textContent = sentence.text;
+      if (chapter.epub && sentence.runs) renderEpubSentence(span, sentence, chapter.notes);
+      else span.textContent = sentence.text;
       span.addEventListener("click", (event) => {
         event.currentTarget.blur?.();
         handleSentenceTap(event, sentence.index);
       });
       p.appendChild(span);
-      p.appendChild(document.createTextNode(" "));
+      if (!chapter.epub || /[a-zA-Z0-9.!?]$/.test(sentence.text)) p.appendChild(document.createTextNode(" "));
       readerState.sentences.push(sentence);
       hasRenderableContent = true;
     });
-    content.appendChild(p);
+    if (!continued) content.appendChild(p);
   });
   if (!hasRenderableContent) {
     content.classList.add("empty");
@@ -2993,7 +3054,7 @@ function finishSleepPause(index) {
 
 function sentenceText(index) {
   const sentence = readerState.sentences.find((item) => Number(item.index) === Number(index));
-  return sentence?.text || "";
+  return sentence?.tts_text ?? sentence?.text ?? "";
 }
 
 function hasReadableText(text) {
@@ -3646,36 +3707,23 @@ function formatBalanceTime(timestamp) {
   const day = String(date.getDate()).padStart(2, "0");
   const hours = String(date.getHours()).padStart(2, "0");
   const minutes = String(date.getMinutes()).padStart(2, "0");
-  return `${year}-${month}-${day} ${hours}:${minutes}`;
+  const seconds = String(date.getSeconds()).padStart(2, "0");
+  return `${year}-${month}-${day} ${hours}:${minutes}:${seconds}`;
 }
 
 function formatMimoBalance() {
   const balance = readerState.mimoBalance;
   if (!ttsReady()) return "";
-  if (!readerState.ttsConfig?.balance_cookie_configured) return "MiMo 余额：未配置 Cookie";
   const hasBalance = !!balance?.total_balance && !!balance?.currency;
   const symbol = hasBalance ? (balance.currency === "CNY" ? "¥" : `${balance.currency} `) : "";
   const value = hasBalance ? `${symbol}${balance.total_balance}` : "";
-  if (balance?.auth_expired) {
-    return hasBalance
-      ? `MiMo 余额：${value} · 数据已过期（最后更新 ${formatBalanceTime(balance.updated_at)}）`
-      : "MiMo 余额：Cookie 已过期";
-  }
-  if (!balance) {
-    const reason = readerState.mimoBalanceError || "查询失败";
-    const retryLeft = Math.max(0, Math.ceil((readerState.mimoBalanceRetryAt - Date.now()) / 1000));
-    return retryLeft > 0
-      ? `MiMo 余额：${reason}，${retryLeft} 秒后重试`
-      : `MiMo 余额：${reason}，正在重试`;
-  }
   if (readerState.mimoBalanceError) {
-    const retryLeft = Math.max(0, Math.ceil((readerState.mimoBalanceRetryAt - Date.now()) / 1000));
-    const retryText = retryLeft > 0 ? `${retryLeft} 秒后重试` : "正在重试";
-    return hasBalance
-      ? `MiMo 余额：${value} · 更新失败：${readerState.mimoBalanceError}，${retryText}`
-      : `MiMo 余额：${readerState.mimoBalanceError}，${retryText}`;
+    const seconds = Math.ceil((readerState.mimoBalanceRetryAt - Date.now()) / 1000);
+    const retry = seconds > 0 ? `，${seconds} 秒后重试` : "";
+    const previous = hasBalance ? `${value}（上次更新 ${formatBalanceTime(balance.updated_at)}） · ` : "";
+    return `MiMo 余额：${previous}${readerState.mimoBalanceError}${retry}`;
   }
-  if (!hasBalance) return "MiMo 余额：未知";
+  if (!hasBalance) return "MiMo 余额：查询中…";
   return `MiMo 余额：${value} · 更新于 ${formatBalanceTime(balance.updated_at)}`;
 }
 
@@ -3703,18 +3751,20 @@ function startMimoBalanceCountdown() {
   }, 1000);
 }
 
-function scheduleMimoBalanceInterval() {
-  window.clearInterval(readerState.mimoBalanceTimer);
-  readerState.mimoBalanceTimer = null;
-  if (!ttsReady() || !readerState.ttsConfig?.balance_cookie_configured || readerState.mimoBalance?.auth_expired) return;
-  readerState.mimoBalanceTimer = window.setInterval(loadMimoBalance, 15 * 60 * 1000);
+function scheduleMimoBalanceRefresh(seconds = 900) {
+  window.clearTimeout(readerState.mimoBalanceTimer);
+  const delay = Math.max(1, Math.min(seconds, 900)) * 1000;
+  readerState.mimoBalanceRefreshAt = Date.now() + delay;
+  readerState.mimoBalanceTimer = window.setTimeout(loadMimoBalance, delay);
 }
 
 async function loadMimoBalance(options = {}) {
   const force = !!options.force;
   if (!force && $("refreshMimoBalanceBtn").classList.contains("ui-busy")) return false;
-  if ((!force && document.hidden) || !ttsReady() || !readerState.ttsConfig?.balance_cookie_configured) return false;
+  if ((!force && document.hidden) || !ttsReady()) return false;
   const requestId = ++readerState.mimoBalanceRequestId;
+  window.clearTimeout(readerState.mimoBalanceTimer);
+  readerState.mimoBalanceRefreshAt = Infinity;
   window.clearTimeout(readerState.mimoBalanceRetryTimer);
   readerState.mimoBalanceRetryAt = 0;
   stopMimoBalanceCountdown();
@@ -3725,29 +3775,28 @@ async function loadMimoBalance(options = {}) {
     readerState.mimoBalance = data.balance;
     readerState.ttsConfig.balance_status = data.balance;
     readerState.mimoBalanceError = "";
-    readerState.mimoBalanceLoadedAt = Date.now();
-    if (data.balance?.auth_expired) {
-      window.clearInterval(readerState.mimoBalanceTimer);
-      readerState.mimoBalanceTimer = null;
-    } else {
-      scheduleMimoBalanceInterval();
-    }
+    scheduleMimoBalanceRefresh(data.refresh_after);
     renderMimoBalance();
     const message = $("ttsConfigMessage");
-    if (!data.balance?.auth_expired && message.dataset.source === "balance" && message.dataset.feedback === "error") showTtsConfigMessage("");
-    return !data.balance?.auth_expired;
+    if (message.dataset.source === "balance" && message.dataset.feedback === "error") showTtsConfigMessage("");
+    return true;
   } catch (error) {
     if (requestId !== readerState.mimoBalanceRequestId) return false;
-    if (error.data?.balance) readerState.mimoBalance = error.data.balance;
+    if (error.data && "balance" in error.data) readerState.mimoBalance = error.data.balance;
     readerState.mimoBalanceError = error.message || "查询失败";
-    const shouldRetry = error.code !== "missing_cookie" && !readerState.mimoBalance?.auth_expired;
+    const paused = ["invalid_key", "unsupported_gateway", "config_changed", "request_failed"].includes(error.code);
+    const shouldRetry = !options.retry && (!error.code || error.code === "temporary_failure");
     if (shouldRetry) {
       readerState.mimoBalanceRetryAt = Date.now() + 15 * 1000;
-      readerState.mimoBalanceRetryTimer = window.setTimeout(loadMimoBalance, 15 * 1000);
+      readerState.mimoBalanceRetryTimer = window.setTimeout(() => loadMimoBalance({ force, retry: true }), 15 * 1000);
       startMimoBalanceCountdown();
-    } else {
-      window.clearInterval(readerState.mimoBalanceTimer);
+    }
+    if (paused) {
+      readerState.mimoBalanceRefreshAt = Infinity;
+      window.clearTimeout(readerState.mimoBalanceTimer);
       readerState.mimoBalanceTimer = null;
+    } else {
+      scheduleMimoBalanceRefresh();
     }
     renderMimoBalance();
     return false;
@@ -3755,35 +3804,21 @@ async function loadMimoBalance(options = {}) {
 }
 
 function startMimoBalanceRefresh() {
-  window.clearInterval(readerState.mimoBalanceTimer);
+  window.clearTimeout(readerState.mimoBalanceTimer);
   window.clearTimeout(readerState.mimoBalanceRetryTimer);
   stopMimoBalanceCountdown();
-  if (!ttsReady()) {
-    readerState.mimoBalance = null;
-    readerState.mimoBalanceError = "";
-    readerState.mimoBalanceRetryAt = 0;
-    renderMimoBalance();
-    return;
-  }
-  if (!readerState.ttsConfig?.balance_cookie_configured) {
-    readerState.mimoBalanceError = "";
-    readerState.mimoBalanceRetryAt = 0;
-    renderMimoBalance();
-    return;
-  }
-  if (readerState.mimoBalance?.auth_expired) {
-    readerState.mimoBalanceError = "";
-    readerState.mimoBalanceRetryAt = 0;
-    renderMimoBalance();
-    return;
-  }
+  readerState.mimoBalanceRequestId++;
+  readerState.mimoBalanceRefreshAt = 0;
+  readerState.mimoBalanceError = "";
+  readerState.mimoBalanceRetryAt = 0;
+  if (!ttsReady()) readerState.mimoBalance = null;
+  renderMimoBalance();
   loadMimoBalance();
 }
 
 function refreshMimoBalanceWhenVisible() {
   if (document.hidden || !ttsReady()) return;
-  if (!readerState.ttsConfig?.balance_cookie_configured || readerState.mimoBalance?.auth_expired) return;
-  if (Date.now() - readerState.mimoBalanceLoadedAt >= 15 * 60 * 1000) {
+  if (Date.now() >= readerState.mimoBalanceRefreshAt) {
     loadMimoBalance();
   }
 }
@@ -4670,7 +4705,7 @@ function resizeTtsStylePrompt() {
 
 function renderTtsConfig() {
   const config = readerState.ttsConfig || {};
-  readerState.mimoBalance = config.balance_status || readerState.mimoBalance;
+  readerState.mimoBalance = config.balance_status || null;
   $("ttsEnabled").checked = !!config.enabled;
   $("ttsApiKey").value = "";
   $("ttsApiKey").placeholder = config.api_key_configured ? "已配置，留空不修改" : "未配置";
@@ -4809,74 +4844,6 @@ async function refreshMimoBalance() {
   } finally { finish(); $("saveTtsConfigBtn").disabled = false; }
 }
 
-function showMimoCookieMessage(text, type = "") {
-  const node = $("mimoCookieMessage");
-  if (!node) return;
-  node.className = `reader-config-message ${type}`.trim();
-  window.TransUI.feedback(node, text || "", type || "info");
-}
-
-function openMimoCookieDialog() {
-  const input = $("mimoBalanceCookieInput");
-  input.value = "";
-  input.placeholder = readerState.ttsConfig?.balance_cookie_configured
-    ? "已配置，粘贴新的 Cookie 后覆盖"
-    : "粘贴 platform.xiaomimimo.com 的完整 Cookie";
-  showMimoCookieMessage("");
-  openReaderDialog($("mimoCookieDialog"));
-  window.setTimeout(() => input.focus(), 0);
-}
-
-function persistedTtsConfigPayload(overrides = {}) {
-  const config = readerState.ttsConfig || {};
-  return {
-    enabled: !!config.enabled,
-    api_key: "",
-    base_url: config.base_url || "",
-    model: config.model || "mimo-v2.5-tts",
-    voice_id: selectedTtsVoiceId(config),
-    style_prompt: config.style_prompt || "",
-    chunk_chars: Number(config.chunk_chars || 260),
-    cache_enabled: config.cache_enabled !== false,
-    ...overrides,
-  };
-}
-
-async function saveMimoBalanceCookie() {
-  const input = $("mimoBalanceCookieInput");
-  const cookie = input.value.trim();
-  if (!cookie) {
-    showMimoCookieMessage("请先粘贴 Cookie", "error");
-    return;
-  }
-  const button = $("saveMimoCookieBtn");
-  if (button) button.disabled = true;
-  try {
-    showMimoCookieMessage("正在保存…", "pending");
-    const data = await api("/api/reader/tts-config", {
-      method: "PUT",
-      body: JSON.stringify(persistedTtsConfigPayload({ balance_cookie: cookie })),
-    });
-    readerState.ttsConfig = data.config;
-    readerState.mimoBalance = data.config.balance_status || readerState.mimoBalance;
-    input.value = "";
-    $("mimoCookieDialog").close();
-    showTtsConfigMessage("Cookie 已保存，正在更新余额", "pending");
-    const updated = await loadMimoBalance({ force: true });
-    if (updated) {
-      showTtsConfigMessage("Cookie 已保存，余额已更新", "success");
-    } else if (readerState.mimoBalance?.auth_expired) {
-      showTtsConfigMessage("Cookie 已保存，但已失效，请重新获取", "error");
-    } else {
-      showTtsConfigMessage("Cookie 已保存，余额更新失败，正在重试", "error", "balance");
-    }
-  } catch (error) {
-    showMimoCookieMessage(error.message, "error");
-  } finally {
-    if (button) button.disabled = false;
-  }
-}
-
 async function changeQuickVoice() {
   const select = $("quickVoiceSelect");
   if (!select) return;
@@ -4948,9 +4915,6 @@ $("saveTtsConfigBtn").addEventListener("click", () => saveTtsConfig());
 // This form isolates the API secret from unrelated search inputs. Save remains
 // an explicit button action; Enter must not navigate or submit the secret.
 $("ttsServiceConfigForm").addEventListener("submit", event => event.preventDefault());
-$("configureMimoCookieBtn")?.addEventListener("click", openMimoCookieDialog);
-$("saveMimoCookieBtn")?.addEventListener("click", () => saveMimoBalanceCookie());
-$("closeMimoCookieBtn")?.addEventListener("click", () => $("mimoCookieDialog").close());
 $("refreshMimoBalanceBtn")?.addEventListener("click", () => refreshMimoBalance());
 $("ttsModel").addEventListener("change", () => renderTtsVoiceOptions());
 $("ttsStylePrompt").addEventListener("input", resizeTtsStylePrompt);

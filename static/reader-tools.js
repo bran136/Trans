@@ -18,9 +18,9 @@
     clearTimeout(timer);
     $('bookSearchProgress').hidden = true;
   }
-  function markText(node, text, needle) {
-    node.replaceChildren();
-    if (!needle) { node.textContent = text; return; }
+  function matchRanges(text, needle) {
+    const ranges = [];
+    if (!needle) return ranges;
     let at = 0, scan = 0, match;
     const folded = text.toLowerCase(), word = needle.toLowerCase();
     const starts = [], ends = [];
@@ -38,13 +38,47 @@
       const end = ends.length ? ends[match + word.length - 1] : match + word.length;
       scan = match + word.length;
       if (start < at) continue;
-      node.append(document.createTextNode(text.slice(at, start)));
-      const mark = document.createElement('mark');
-      mark.textContent = text.slice(start, end);
-      node.append(mark);
+      ranges.push({ start, end });
       at = end;
     }
-    node.append(document.createTextNode(text.slice(at)));
+    return ranges;
+  }
+  function markText(node, text, needle) {
+    node.textContent = text;
+    markMatches(node, needle);
+  }
+  function markMatches(node, needle) {
+    // Match the whole sentence, then wrap only the intersecting text in each
+    // leaf. Note buttons, images and the original typography stay in place.
+    const ranges = matchRanges(node.textContent, needle);
+    if (!ranges.length) return;
+    const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+    const leaves = [];
+    while (walker.nextNode()) leaves.push(walker.currentNode);
+    let offset = 0, index = 0;
+    for (const leaf of leaves) {
+      const text = leaf.data;
+      const end = offset + text.length;
+      let cursor = 0;
+      const fragment = document.createDocumentFragment();
+      while (index < ranges.length && ranges[index].start < end) {
+        const range = ranges[index];
+        const start = Math.max(0, range.start - offset);
+        if (start > cursor) fragment.append(text.slice(cursor, start));
+        const mark = document.createElement('mark');
+        cursor = Math.min(text.length, range.end - offset);
+        mark.textContent = text.slice(start, cursor);
+        fragment.append(mark);
+        if (range.end > end) break;
+        index++;
+      }
+      if (cursor) {
+        fragment.append(text.slice(cursor));
+        leaf.replaceWith(fragment);
+      }
+      if (index === ranges.length) break;
+      offset = end;
+    }
   }
   function filterToc() {
     const needle = input.value.trim().toLocaleLowerCase();
@@ -216,7 +250,7 @@
           if (readerState.currentBookId !== targetBook) return;
           const active = document.querySelector(`.reader-sentence[data-index="${item.sentence}"]`);
           const paragraph = active?.closest('.reader-paragraph');
-          paragraph?.querySelectorAll('.reader-sentence').forEach(span => markText(span, span.textContent, targetQuery));
+          paragraph?.querySelectorAll('.reader-sentence').forEach(span => markMatches(span, targetQuery));
           active?.scrollIntoView({ block: 'center' });
         } catch (error) { setStatus(error.message); }
       });

@@ -24,7 +24,7 @@ def isolated_app():
     with ExitStack() as stack:
         root = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="trans-test-")))
         # Explicit allowlist: never copy .env, private config, books or caches.
-        for name in ("app.py", "reader_search.py", "reader_pdf.py", "reader_backup.py", "backup_crypto.py", "backup_settings.py", "pdf_translation.py", "VERSION",
+        for name in ("app.py", "reader_search.py", "reader_pdf.py", "reader_epub.py", "reader_backup.py", "backup_crypto.py", "backup_settings.py", "pdf_translation.py", "VERSION",
                      "config/service_config.example.json"):
             target = root / name
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -42,7 +42,7 @@ def isolated_app():
         stack.callback(lambda: sys.path.__setitem__(slice(None), previous_path))
         # Reload only project modules. Reimporting third-party packages for every
         # case is slow and can break cached class identities in native extensions.
-        names = ("trans_test_app", "reader_search", "reader_pdf", "reader_backup", "backup_crypto", "backup_settings", "pdf_translation")
+        names = ("trans_test_app", "reader_search", "reader_pdf", "reader_epub", "reader_backup", "backup_crypto", "backup_settings", "pdf_translation")
         previous = {name: sys.modules.get(name) for name in names}
         def restore_modules():
             for name, value in previous.items():

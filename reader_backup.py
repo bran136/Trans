@@ -523,7 +523,7 @@ class ReadingBackups:
                 record = read_json(archive, prefix + "book.json")
                 self.validate_book(record, identity)
                 book.update(items=["source", "reading", "txt_backup"] + (["audio"] if manifest["kind"] == "full" else []),
-                            stored_name=record["stored_name"], cover_name=record.get("cover_name"),
+                            format=record["format"], stored_name=record["stored_name"], cover_name=record.get("cover_name"),
                             source_sha256=files[prefix + record["stored_name"]]["sha256"], layout_key=layout_key(record))
             else:
                 selected_items(book.get("items"))
@@ -980,7 +980,7 @@ class ReadingBackups:
 
     def public(self, job):
         result = {k: v for k, v in dict(job).items() if k != "manifest"}
-        result["contents"] = [{k: book.get(k) for k in ("id", "title", "items", "pinned_sentences")}
+        result["contents"] = [{k: book.get(k) for k in ("id", "title", "format", "items", "pinned_sentences")}
                               for book in (job.get("manifest") or {}).get("books", [])]
         result["tool_contents"] = (job.get("manifest") or {}).get("tools", [])
         return result

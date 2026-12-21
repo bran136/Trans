@@ -17,14 +17,14 @@ MAX_BYTES = 128 * 1024
 FIELDS = {
     "deepseek": ("enabled", "base_url", "model", "temperature", "thinking", "reasoning_effort", "timeout", "style", "cache_limit"),
     "google": ("enabled", "endpoint", "timeout"),
-    "reader_tts": ("enabled", "provider", "base_url", "balance_url", "model", "voice_id", "format", "style_prompt", "timeout", "chunk_chars", "cache_enabled"),
+    "reader_tts": ("enabled", "provider", "base_url", "model", "voice_id", "format", "style_prompt", "timeout", "chunk_chars", "cache_enabled"),
     "pdf": tuple(k for k in pdf_translation.DEFAULTS if k not in ("api_key", "service_token")),
 }
-SECRETS = {"deepseek": ("api_key",), "reader_tts": ("api_key", "balance_cookie"), "pdf": ("api_key", "service_token")}
+SECRETS = {"deepseek": ("api_key",), "reader_tts": ("api_key",), "pdf": ("api_key", "service_token")}
 SECTIONS = {"translation": ("deepseek", "google"), "tts": ("reader_tts",), "pdf": ("pdf",)}
-URLS = {"deepseek": ("base_url",), "reader_tts": ("base_url", "balance_url"), "pdf": ("endpoint",)}
+URLS = {"deepseek": ("base_url",), "reader_tts": ("base_url",), "pdf": ("endpoint",)}
 ENV_FIELDS = {"deepseek": {"api_key": "DEEPSEEK_API_KEY", "base_url": "DEEPSEEK_BASE_URL", "model": "DEEPSEEK_MODEL"},
-              "reader_tts": {"api_key": "MIMO_API_KEY", "base_url": "MIMO_TTS_BASE_URL", "balance_url": "MIMO_BALANCE_URL",
+              "reader_tts": {"api_key": "MIMO_API_KEY", "base_url": "MIMO_TTS_BASE_URL",
                              "model": "MIMO_TTS_MODEL", "voice_id": "MIMO_TTS_VOICE", "style_prompt": "MIMO_TTS_STYLE_PROMPT"}}
 
 
@@ -84,15 +84,17 @@ class ToolSettings:
                     raise ValueError("工具备份配置分组无效")
                 fields = URLS if item == "bindings" else FIELDS if item == "settings" else SECRETS
                 for section, values in sections.items():
+                    # Older backups included the retired web console endpoint and Cookie.
+                    if section == "reader_tts" and isinstance(values, dict):
+                        values.pop("balance_cookie" if item == "credentials" else "balance_url", None)
                     if not isinstance(values, dict) or set(values) != set(fields.get(section, ())):
                         raise ValueError("工具备份包含不支持的配置字段")
                     defaults = pdf_translation.DEFAULTS if section == "pdf" else self.b.DEFAULT_CONFIG[section]
                     for key, value in values.items():
                         default = defaults[key]
-                        limit = 40 * 1024 if key == "balance_cookie" else 8192
                         valid = (type(value) is bool if type(default) is bool else
                                  type(value) in (int, float) and math.isfinite(value) if type(default) in (int, float) else
-                                 isinstance(value, str) and len(value) <= limit and not any(c in value for c in ("\r", "\n", "\0")))
+                                 isinstance(value, str) and len(value) <= 8192 and not any(c in value for c in ("\r", "\n", "\0")))
                         if not valid:
                             raise ValueError("工具备份配置值无效")
             if "settings" in items:
@@ -121,7 +123,7 @@ class ToolSettings:
         if tool == "pdf":
             self.pdf.initialize()
         guard = self.pdf.storage_lock() if tool == "pdf" else b.TRANSLATION_CACHE_LOCK
-        with guard, b.CONFIG_IO_LOCK, b.MIMO_BALANCE_LOCK:
+        with guard, b.CONFIG_IO_LOCK:
             current = self.current(tool)
             if not hmac.compare_digest(self.token(current), str(token)):
                 raise ValueError("配置在预览后发生变化，请刷新对比后重试")
@@ -152,8 +154,7 @@ class ToolSettings:
                 for section, values in target.items():
                     config[section].update(values)
                 validators = {("deepseek", "base_url"): b.validate_server_api_url,
-                              ("reader_tts", "base_url"): b.validate_mimo_tts_url,
-                              ("reader_tts", "balance_url"): b.validate_mimo_balance_url}
+                              ("reader_tts", "base_url"): b.validate_mimo_tts_url}
                 for (section, key), validate in validators.items():
                     if section in target and validate(target[section][key], "") != target[section][key]:
                         raise ValueError("备份中的服务地址不符合当前服务器的地址限制")
@@ -169,14 +170,10 @@ class ToolSettings:
                 # Roll back I/O failures before releasing config readers. Never
                 # write backup passwords or copies of these files into job metadata.
                 paths = [b.BASE_DIR / ".env", b.CONFIG_FILE]
-                if tool == "tts" and "credentials" in items:
-                    paths.append(b.MIMO_BALANCE_STATE_FILE)
                 before = {path: path.read_text() if path.exists() else None for path in paths}
                 environment = {name: os.environ.get(name) for name in env}
                 try:
                     b.save_config(validated)
-                    if tool == "tts" and "credentials" in items:
-                        b.save_mimo_balance_cookie(validated["reader_tts"]["balance_cookie"])
                     b.save_dotenv_values(env)
                 except Exception:
                     try:

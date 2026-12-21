@@ -1428,45 +1428,6 @@ body > .action-confirm-overlay {
   grid-column: 1 / -1;
 }
 
-.mimo-cookie-dialog {
-  width: min(560px, calc(100vw - 24px));
-}
-
-.mimo-cookie-field {
-  display: grid;
-  gap: 6px;
-  color: var(--muted);
-  font-size: 12px;
-  font-weight: 600;
-}
-
-.mimo-cookie-field textarea {
-  width: 100%;
-  min-height: 128px;
-  padding: 10px;
-  resize: vertical;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: var(--control);
-  color: var(--ink);
-  font: inherit;
-  line-height: 1.45;
-}
-
-.mimo-cookie-help {
-  margin: -4px 0 0;
-  color: var(--muted);
-  font-size: 11px;
-  font-weight: 700;
-  line-height: 1.45;
-}
-
-.theme-dark .mimo-cookie-field textarea {
-  border-color: var(--line);
-  background: rgba(var(--surface-rgb), 0.92);
-  color: var(--ink);
-}
-
 .tts-cache-row {
   display: flex;
   align-items: center;
@@ -2922,3 +2883,78 @@ body > .action-confirm-overlay {
     flex-shrink: 0;
   }
 }
+
+/* EPUB formatting is scoped to the reading surface. */
+.book-content .epub-inline-image {
+  max-width: 100%;
+  max-height: 72vh;
+  vertical-align: middle;
+}
+.book-content .epub-indent { text-indent: 2em; }
+.book-content .epub-justify { text-align: justify; }
+.book-content .epub-center { text-align: center; text-indent: 0; }
+.book-content .epub-right { text-align: right; text-indent: 0; }
+.book-content .epub-heading {
+  margin: 1.2em 0 1em;
+  font-size: 1.26em;
+  font-weight: 700;
+  line-height: 1.5;
+  text-indent: 0;
+}
+.book-content .epub-heading:first-child { margin-top: 0; }
+.book-content .epub-quote {
+  margin-inline: 1em;
+  padding-inline-start: .85em;
+  border-inline-start: 2px solid rgba(var(--accent-rgb), .35);
+}
+.book-content .epub-quote + .epub-quote { margin-top: -.8em; }
+.book-content .epub-caption { text-align: center; font-size: .86em; color: var(--muted); }
+.book-content .epub-color { color: color-mix(in srgb, var(--epub-color) 74%, var(--ink)); }
+.theme-dark .book-content .epub-color { color: color-mix(in srgb, var(--epub-color) 49%, var(--ink)); }
+.book-content .epub-bold { font-weight: 700; }
+.book-content .epub-italic { font-style: italic; }
+.book-content .epub-underline { text-decoration: underline; }
+.book-content .epub-strike { text-decoration: line-through; }
+.book-content .epub-small { font-size: .85em; }
+.book-content :is(.epub-sup, .epub-sub) {
+  font-size: .74em;
+  line-height: 0;
+  vertical-align: super;
+}
+.book-content .epub-sub { vertical-align: sub; }
+.book-content .epub-note, #epubNoteText {
+  color: #23664b;
+  line-height: 1.75;
+  overflow-wrap: anywhere;
+}
+.book-content .epub-note {
+  font-size: .84em;
+  text-indent: 0;
+  margin: 0 1em .65em;
+}
+.book-content .epub-note:not(.epub-note + .epub-note) {
+  border-top: 1px solid var(--line);
+  padding-top: .7em;
+}
+.theme-dark :is(.book-content .epub-note, #epubNoteText) { color: #91d6b1; }
+.book-content button.epub-reference {
+  display: inline;
+  position: relative;
+  min-height: 0;
+  min-width: 0;
+  background: transparent;
+  color: #bb392e;
+  border: 0;
+  box-shadow: none;
+  padding: 0 .14em;
+  font: inherit;
+  font-size: .8em;
+  line-height: 1;
+  text-indent: 0;
+  vertical-align: super;
+  cursor: pointer;
+}
+.book-content button.epub-reference::after { content: ""; position: absolute; inset: -.3em -.16em; }
+.theme-dark .book-content button.epub-reference { color: #ff9589; }
+#epubNoteDialog .dialog-panel { grid-template-rows: auto minmax(0, 1fr); overflow: hidden; }
+#epubNoteText { overflow: auto; overscroll-behavior: contain; white-space: pre-wrap; }

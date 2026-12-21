@@ -257,7 +257,6 @@
           <div id="mimoBalancePanel" class="mimo-balance-panel" hidden>
             <div id="mimoBalance" class="mimo-balance"></div>
             <div class="mimo-balance-actions">
-              <button id="configureMimoCookieBtn" type="button">配置Cookie</button>
               <a href="https://platform.xiaomimimo.com/console/balance" target="_blank" rel="noopener noreferrer">MiMo控制台</a>
               <button id="refreshMimoBalanceBtn" type="button">重新查询</button>
             </div>
@@ -344,21 +343,14 @@
       </form>
     </dialog>
 
-    <dialog id="mimoCookieDialog" class="reader-dialog mimo-cookie-dialog">
-      <section class="dialog-panel">
+    <dialog id="epubNoteDialog" class="reader-dialog" aria-labelledby="epubNoteTitle">
+      <form method="dialog" class="dialog-panel">
         <div class="dialog-head">
-          <h2>配置 MiMo Cookie</h2>
-          <div class="dialog-actions">
-            <button id="saveMimoCookieBtn" type="button">保存</button>
-            <button id="closeMimoCookieBtn" type="button">关闭</button>
-          </div>
+          <h2 id="epubNoteTitle">注释</h2>
+          <button type="submit">关闭</button>
         </div>
-        <div id="mimoCookieMessage" class="reader-config-message" hidden></div>
-        <label class="mimo-cookie-field">Cookie
-          <textarea id="mimoBalanceCookieInput" rows="5" autocomplete="off" autocapitalize="off" spellcheck="false"></textarea>
-        </label>
-        <p class="mimo-cookie-help">可以粘贴完整 Cookie；服务端只保存 MiMo 余额查询需要的白名单字段。</p>
-      </section>
+        <div id="epubNoteText" tabindex="0"></div>
+      </form>
     </dialog>
 
     <dialog id="sleepTimerDialog" class="reader-dialog sleep-dialog">
