@@ -3598,12 +3598,13 @@ async function updateReaderFontFamily(fontId = "", announce = true, allowDownloa
   const value = normalizeFontId(fontId || active?.dataset.font || "system");
   const generation = ++fontApplyGeneration;
   const content = $("bookContent");
+  const readingStyle = $("readingView").style;
   const applyFamily = family => readerPages.preservePosition(() => {
     if (FONT_WEB_FAMILIES[value] && family !== FONT_FAMILIES.system) {
-      content.style.removeProperty("--reader-font-family");
+      readingStyle.removeProperty("--reader-font-family");
       void content.offsetWidth;
     }
-    content.style.setProperty("--reader-font-family", family);
+    readingStyle.setProperty("--reader-font-family", family);
   });
   window.localStorage.setItem("readerFontFamily", value);
   document.querySelectorAll(".font-option").forEach((button) => {

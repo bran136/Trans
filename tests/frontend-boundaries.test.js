@@ -430,16 +430,20 @@ test('restoring one card preserves other books, tool choices and scroll position
   const element = (_, text, className) => ({text,className,dataset:{},children:[],
     append(...children) { this.children.push(...children); }, prepend(child) { this.children.unshift(child); }, addEventListener() {} });
   let toolSelection;
-  const context = vm.createContext({ $, preview:{id:'same'}, labels:{source:'原书',reading:'目录'},
+  const context = vm.createContext({ $, preview:{id:'same'},
     choices: row => row.items || [], node:element, bookHeader:()=>element(), button:()=>element(),
-    checkbox:(key, title, checked) => ({key,checked}),
+    checkbox:(key, title, checked) => ({key,title,checked}),
     renderToolPreview:(_, saved) => { toolSelection=saved; }, restoreBook() {} });
-  vm.runInContext(code('reader-backup.js','  function renderPreview(', '  function renderToolPreview('),context);
-  const book = id => ({id, title:id, chapters:1, items:['source','reading'], current:{chapter_count:1},compatible:true});
+  vm.runInContext(code('reader-backup.js','  const labels =', '  const toolNames =')
+    + code('reader-backup.js','  function renderPreview(', '  function renderToolPreview('),context);
+  const book = id => ({id, has_note:id==='b', title:id, chapters:1, items:['source','reading'], current:{chapter_count:1},compatible:true});
   context.renderPreview({id:'same', tools:[{id:'tts'}], books:[book('a'),book('b')]},'book-a');
   const options = row => row.children.find(child=>child.className==='backup-options').children;
   assert.equal(options(root.children[0]).some(option=>option.checked),false);
-  assert.equal(options(root.children[1]).every(option=>option.checked),true);
+  assert.deepEqual(options(root.children[1]).filter(option=>option.checked).map(option=>option.key),['source','reading']);
+  const readingLabel = row => options(row).find(option => option.key === 'reading').title;
+  assert.doesNotMatch(readingLabel(root.children[0]), /随手记/);
+  assert.match(readingLabel(root.children[1]), /随手记/);
   assert.deepEqual(toolSelection.items,['credentials']);
   assert.equal(root.scrollTop,88);
 });
@@ -572,6 +576,7 @@ test('book notes debounce edits, detect lost acknowledgements and release delete
     api: async (path, options) => {
       if (!options.body) return { text: 'original', revision: 'v1' };
       requests.push(JSON.parse(options.body));
+      if (requests.length === 2) throw Object.assign(new Error('书籍正在更新'), { status: 409 });
       return new Promise((_, reject) => options.signal.addEventListener('abort', () => reject(new Error())));
     },
   });
@@ -602,10 +607,71 @@ test('book notes debounce edits, detect lost acknowledgements and release delete
   assert.equal($('bookNoteStatus').textContent, '未保存');
   assert.equal(field.value, 'original');
   assert.equal($('bookNoteError').hidden, false);
+  // A lock conflict on retry cannot tell us whether the original write committed.
+  await $('resolveBookNote').listeners.click();
+  await settle();
+  assert.equal(requests.length, 2);
+  assert.equal($('bookNoteStatus').textContent, '未保存');
+  let warned = false;
+  window.listeners.beforeunload({ preventDefault() { warned = true; } });
+  assert.equal(warned, true);
   input('继续编辑');
   assert.equal(timers.timers.size, 1);
   notes.discard('book');
   assert.equal(timers.timers.size, 0);
   assert.equal($('bookNotePanel').hidden, true);
   window.listeners.beforeunload({ preventDefault: () => assert.fail('deleted draft retained') });
+});
+
+test('inline notes preserve Markdown offsets and only link explicit web addresses', () => {
+  const context = vm.createContext({ URL });
+  vm.runInContext(code('reader-note.js', 'function* noteInlineTokens(', 'function createNoteEditor('), context);
+  const text = '**想法** [参考](https://example.org/a_(b)) https://example.org/书。'
+    + ' `https://code.test` <img onerror=bad> ![图](https://image.test/a.png)'
+    + ' [危险](javascript:alert(1)) [文件](file:///tmp/a) [本地](/reader)';
+  const tokens = [...context.noteInlineTokens(text)];
+  assert.deepEqual(tokens.map(token => token.kind), ['strong', 'link', 'link', 'code']);
+  assert.deepEqual(tokens.map(token => text.slice(token.start, token.end)),
+    ['想法', '参考', 'https://example.org/书', 'https://code.test']);
+  assert.equal(tokens[1].href, 'https://example.org/a_(b)');
+  assert.deepEqual([...context.noteInlineTokens('2 * 3 * 4 和 a == b == c')], []);
+  const formula = '==E=mc²== (https://example.org/a_(b))。';
+  const [highlight, link] = context.noteInlineTokens(formula);
+  assert.equal(highlight.kind, 'highlight');
+  assert.equal(formula.slice(highlight.start, highlight.end), 'E=mc²');
+  assert.equal(link.href, 'https://example.org/a_(b)');
+  assert.equal(text.slice(tokens[1].from, tokens[1].to), '[参考](https://example.org/a_(b))');
+});
+
+test('note list markers cannot consume inline formatting and tasks continue unchecked', () => {
+  const context = vm.createContext({ URL });
+  vm.runInContext(code('reader-note.js', 'function noteBlock(', 'function createNoteEditor('), context);
+  const { noteBlock, noteInlineTokens, continueNoteList } = context;
+  for (const marker of ['*', '-', '+', '12.']) {
+    const text = marker + ' **粗体** *斜体* ==重点== ~~删除~~ `==代码==`';
+    const block = noteBlock(text);
+    assert.equal(block.label, marker === '12.' ? '12.' : '•');
+    const tokens = [...noteInlineTokens(text, block.length)];
+    assert.deepEqual(tokens.map(t => t.kind), ['strong', 'em', 'highlight', 'del', 'code']);
+    assert.deepEqual(tokens.map(t => text.slice(t.start, t.end)), ['粗体', '斜体', '重点', '删除', '==代码==']);
+  }
+  for (const line of ['---', '***', '___']) assert.equal(noteBlock(line).type, 'rule');
+  for (const line of ['-普通文字', '1.23', '正文---', '---正文']) assert.equal(noteBlock(line), null);
+  assert.equal(noteBlock('- [X] 读完').checked, true);
+  assert.equal(noteBlock('* [ ] 待读').checked, false);
+  function enter(text) {
+    const end = text.length;
+    const state = { doc: { lineAt: () => ({ text, from: 0, to: end }) },
+      selection: { main: { head: end, empty: true }, ranges: [{}] } };
+    let result;
+    continueNoteList({ state, dispatch({ changes: { from, to, insert } }) {
+      result = text.slice(0, from) + insert + text.slice(to);
+    } });
+    return result;
+  }
+  assert.equal(enter('* 文字'), '* 文字\n* ');
+  assert.equal(enter('9. 文字'), '9. 文字\n10. ');
+  assert.equal(enter('- [x] 已读'), '- [x] 已读\n- [ ] ');
+  for (const line of ['- ', '* ', '10. ', '- [ ] ']) assert.equal(enter(line), '');
+  assert.equal(enter('普通段落'), undefined);
 });

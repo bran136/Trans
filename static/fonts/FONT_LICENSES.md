@@ -5,6 +5,7 @@ This directory contains fonts used by the local reader UI.
 - `JasonHandwriting1.woff2`
   - Source: JasonHandwriting (清松手寫體) official GitHub repository.
   - Author: Jason (Yu Ching Sung / 游清松).
+  - Copyright notice in the font: © Copyright 2020, JasonHandwriting1 is created by Jason(Yu Ching Sung) under SIL Open Font License.
   - License: SIL Open Font License 1.1.
   - Project: https://github.com/jasonhandwriting/JasonHandwriting
   - The upstream repository directly provides a WOFF2 webfont archive.
@@ -39,6 +40,10 @@ This directory contains fonts used by the local reader UI.
 - `YShiWritten-Regular.woff2`
   - Source: YShi-Written (写意体) v0.100 official GitHub release.
   - Based on Zen Kurenaido and adapted toward mainland Chinese glyph forms.
+  - Copyright notice in the font: Copyright 2021 The Zen Kurenaido Project Authors (https://github.com/googlefonts/zen-kurenaido).
+  - Additional notices in the [upstream v0.100 license](https://github.com/Steve-Yuu/YShi-Written/blob/v0.100/OFL.txt):
+    Copyright 2025 Tsao Tung (https://github.com/Tsao-Tung/Chienchia-main)
+    Copyright 2020 The Klee Project Authors (https://github.com/fontworks-fonts/Klee)
   - License: SIL Open Font License 1.1.
   - Reserved Font Names declared upstream: `YShi-Written` and `写意体`.
   - Project: https://github.com/Steve-Yuu/YShi-Written
@@ -49,6 +54,7 @@ This directory contains fonts used by the local reader UI.
 - `ThePeakFontPlus-Regular.woff2`
   - Source: The Peak Font Plus (随峰体Plus / 隨峰體Plus) official cjkFonts
     download, version 1.002.
+  - Copyright notice in the font: cjkFonts.
   - Contributors credited upstream include 阿坤, Jeffrey Xuan, 宇文滿月,
     with technical processing by cjkFonts.
   - License: SIL Open Font License 1.1.

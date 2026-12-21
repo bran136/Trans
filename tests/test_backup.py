@@ -83,9 +83,12 @@ class ReadingBackupTests(unittest.TestCase):
         client.environ_base["HTTP_X_CSRF_TOKEN"] = "x" * 32
         url = f"/api/books/{self.book['id']}/note"
         old = self.archive()
+        self.assertFalse(self.service.public(old)["books"][0]["has_note"])
+        self.assertFalse(self.service.public(old)["contents"][0]["has_note"])
         self.assertEqual(client.get(url).json, {"text": "", "revision": ""})
         self.assertEqual(client.put(url, json={"text": "x" * 20001, "revision": ""}).status_code, 400)
-        note = client.put(url, json={"text": "读后感\n第二行", "revision": ""}).json
+        text = "# 读后感\n\n**第二行** 📚\n[参考](https://example.org/a?b=1&c=2)\n"
+        note = client.put(url, json={"text": text, "revision": ""}).json
         self.assertEqual(client.put(url, json={"text": "旧页面", "revision": ""}).status_code, 409)
         other = {**self.book, "id": "2" * 32}
         self.b.write_book_record(other)
@@ -96,6 +99,10 @@ class ReadingBackupTests(unittest.TestCase):
         self.service.restore(old, self.book["id"], old["books"][0]["token"], True, ["reading"])
         self.assertEqual(client.get(url).json, note)
         job = self.archive()
+        public = self.service.public(job)
+        self.assertTrue(public["books"][0]["has_note"])
+        self.assertTrue(public["contents"][0]["has_note"])
+        self.assertNotIn("读后感", json.dumps(public, ensure_ascii=False))
         changed = client.put(url, json={**note, "text": "新内容"}).json
         self.service.compare(job)
         self.service.restore(job, self.book["id"], job["books"][0]["token"], True, ["source"])
@@ -103,7 +110,12 @@ class ReadingBackupTests(unittest.TestCase):
         self.service.compare(job)
         self.service.restore(job, self.book["id"], job["books"][0]["token"], True, ["reading"])
         restored = client.get(url).json
-        self.assertEqual(restored["text"], "读后感\n第二行")
+        self.assertEqual(restored["text"], text)
+        for stale in (note, changed):
+            rejected = client.put(url, json={**stale, "text": "恢复前的页面继续写入"})
+            self.assertEqual(rejected.status_code, 409)
+            self.assertEqual(rejected.json["note"], restored)
+        self.assertEqual(client.get(url).json, restored)
         self.assertNotIn(restored["revision"], {note["revision"], changed["revision"]})
 
     def add_audio(self):

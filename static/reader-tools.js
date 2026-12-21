@@ -339,6 +339,7 @@
 // Keep unsaved drafts attached to their book, even if navigation beats a save.
 const readerNotes = (() => {
   const field = $('bookNoteText'), toggle = $('bookNoteBtn');
+  let destroyEditor = null;
   const resolveButton = $('resolveBookNote'), drafts = new Map();
   let current = null;
   const dirty = note => note.loaded && (note.uncertain || note.text !== note.saved);
@@ -392,6 +393,7 @@ const readerNotes = (() => {
     } finally {
       note.busy = false;
       render(note);
+      mountEditor(note);
     }
   }
 
@@ -413,7 +415,8 @@ const readerNotes = (() => {
     } catch (error) {
       note.conflict = error.data?.note;
       // After a lost response even an edit back to the original text may need saving.
-      note.uncertain = !note.conflict && (!error.status || error.status >= 500);
+      // A rejected retry (e.g. a busy book) says nothing about an earlier timeout.
+      note.uncertain = !note.conflict && (note.uncertain || !error.status || error.status >= 500);
       if (note.conflict?.text === text) {
         note.saved = text;
         note.revision = note.conflict.revision;
@@ -431,9 +434,28 @@ const readerNotes = (() => {
     render(note);
   }
 
+  // Keep the textarea usable if the optional editor cannot load. Never replace
+  // an active input, or carry undo history across books or conflict resolutions.
+  async function mountEditor(note) {
+    if (!field.dataset.editor || !note.loaded || current !== note || destroyEditor) return;
+    try {
+      const cm = await import(field.dataset.editor);
+      if (current !== note || destroyEditor || document.activeElement === field || note.composing) return;
+      destroyEditor = createNoteEditor(cm, field);
+    } catch (error) {
+      console.warn('随手记已使用纯文本编辑', error);
+    }
+  }
+
+  function unmountEditor() {
+    destroyEditor?.();
+    destroyEditor = null;
+  }
+
   function close() {
     if (!current) return;
     const note = current;
+    unmountEditor();
     field.blur();
     note.composing = false;
     current = null;
@@ -450,8 +472,10 @@ const readerNotes = (() => {
     current = drafts.get(id) || { id, text: '', saved: '' };
     readerPages.preservePosition(() => { $('bookNotePanel').hidden = false; });
     toggle.setAttribute('aria-expanded', 'true');
-    if (current.loaded) render(current);
-    else load(current);
+    if (current.loaded) {
+      render(current);
+      mountEditor(current);
+    } else load(current);
   });
   $('closeBookNote').addEventListener('click', close);
   new MutationObserver(() => {
@@ -473,6 +497,7 @@ const readerNotes = (() => {
     render(note);
   }
   field.addEventListener('input', edit);
+  field.addEventListener('blur', () => { if (current) mountEditor(current); });
   field.addEventListener('compositionstart', () => {
     if (current) {
       current.composing = true;
@@ -500,12 +525,14 @@ const readerNotes = (() => {
     const note = current;
     if (!note?.conflict || !await requestActionConfirmation({ title: '采用其他设备的版本',
       message: '这将丢弃本地未保存的更改。', confirmLabel: '采用', danger: true }) || note !== current) return;
+    unmountEditor();
     note.text = note.saved = note.conflict.text;
     note.revision = note.conflict.revision;
     note.conflict = null;
     note.error = '';
     drafts.delete(note.id);
     render(note);
+    mountEditor(note);
   });
   document.addEventListener('visibilitychange', () => {
     if (document.hidden && current && !current.error) save(current);

@@ -101,7 +101,8 @@
               <label>其他设备的版本<textarea id="remoteNote" readonly rows="3"></textarea></label>
               <button type="button" id="useRemoteNote">采用此版本</button>
             </div>
-            <textarea id="bookNoteText" maxlength="20000" placeholder="记下读到这里的想法…" aria-label="本书随手记"></textarea>
+            <span id="bookNoteLimit" role="alert" hidden>这次输入超过 2 万字，未写入，请缩短后重试。</span>
+            <textarea id="bookNoteText" data-editor="{{ asset_url('vendor/codemirror/editor.min.mjs') }}" maxlength="20000" placeholder="记下读到这里的想法…支持 Markdown" aria-label="本书随手记"></textarea>
           </aside>
         </section>
       </main>
@@ -438,6 +439,7 @@
     <script src="{{ asset_url('reader-stream.js') }}"></script>
     <script src="{{ asset_url('reader-pages.js') }}"></script>
     <script src="{{ asset_url('reader.js') }}"></script>
+    <script src="{{ asset_url('reader-note.js') }}"></script>
     <script src="{{ asset_url('reader-tools.js') }}"></script>
   </body>
 </html>

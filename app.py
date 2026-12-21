@@ -163,6 +163,8 @@ BUILD_VERSION_FILES = (
     BASE_DIR / "static" / "reader-stream.js",
     BASE_DIR / "static" / "reader-audio.js",
     BASE_DIR / "static" / "reader-tools.js",
+    BASE_DIR / "static" / "reader-note.js",
+    BASE_DIR / "static" / "vendor" / "codemirror" / "editor.min.mjs",
     BASE_DIR / "static" / "reader-tools.css",
     BASE_DIR / "static" / "txt-editor.js",
     BASE_DIR / "static" / "txt-delta-worker.js",

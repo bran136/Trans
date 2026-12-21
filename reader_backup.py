@@ -990,9 +990,18 @@ class ReadingBackups:
 
     def public(self, job):
         result = {k: v for k, v in dict(job).items() if k != "manifest"}
-        result["contents"] = [{k: book.get(k) for k in ("id", "title", "format", "items", "pinned_sentences")}
-                              for book in (job.get("manifest") or {}).get("books", [])]
-        result["tool_contents"] = (job.get("manifest") or {}).get("tools", [])
+        manifest = job.get("manifest") or {}
+        files = manifest.get("files", {})
+        # Reading metadata is optional in older archives. Report actual note
+        # presence without exposing its contents or changing the archive format.
+        def describe(book):
+            return {**book, "has_note": f"books/{book['id']}/note.json" in files}
+
+        result["contents"] = [describe({k: book.get(k) for k in ("id", "title", "format", "items", "pinned_sentences")})
+                              for book in manifest.get("books", [])]
+        if "books" in result:
+            result["books"] = [describe(book) for book in result["books"]]
+        result["tool_contents"] = manifest.get("tools", [])
         return result
 
 

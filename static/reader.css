@@ -759,7 +759,6 @@ a,
   padding: 46px clamp(24px, 4vw, 80px);
   overflow: auto;
   color: var(--ink);
-  font-family: var(--reader-font-family, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif);
   font-size: var(--reader-font-size, 18px);
   line-height: var(--reader-line-height, 1.95);
   -webkit-overflow-scrolling: touch;
@@ -3039,7 +3038,7 @@ body > .action-confirm-overlay {
 #bookNoteError { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--danger, #bc4343); }
 #resolveBookNote { flex: none; margin-left: auto; }
 #bookNotePanel button { font-size: 13px; }
-#bookNotePanel textarea {
+#bookNotePanel textarea, #bookNotePanel .cm-editor {
   display: block;
   width: 100%;
   padding: 8px 10px;
@@ -3053,8 +3052,40 @@ body > .action-confirm-overlay {
   line-height: 1.65;
   overscroll-behavior: contain;
 }
-#bookNoteText { flex: 1 0 78px; }
-#bookNotePanel textarea:focus { outline: 2px solid rgba(var(--accent-rgb), .46); }
+.book-content, #bookNotePanel textarea, #bookNotePanel .cm-editor {
+  font-family: var(--reader-font-family, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif);
+}
+#bookNoteText, #bookNotePanel .cm-editor { flex: 1 0 78px; min-height: 78px; }
+#bookNotePanel .cm-editor { display: flex; padding: 0; min-width: 0; }
+#bookNotePanel .cm-scroller { font: inherit; overscroll-behavior: contain; }
+#bookNotePanel .cm-content { padding: 8px 0; caret-color: var(--ink); }
+#bookNotePanel .cm-line { padding: 0 10px; }
+#bookNotePanel .cm-placeholder, #bookNotePanel .note-marker { color: var(--muted); }
+#bookNotePanel :is(.note-h1, .note-h2, .note-h3, .note-strong) { font-weight: 700; }
+#bookNotePanel .note-h1 { font-size: 1.4em; }
+#bookNotePanel .note-h2 { font-size: 1.25em; }
+#bookNotePanel .note-h3 { font-size: 1.1em; }
+#bookNotePanel .note-quote { border-left: 3px solid var(--accent); color: var(--muted); }
+#bookNotePanel .note-list { padding-inline-start: calc(10px + var(--note-indent)); }
+#bookNotePanel .note-prefix {
+  display: inline-block;
+  margin-inline-start: calc(-1 * var(--note-indent));
+  min-width: var(--note-indent);
+  white-space: pre;
+}
+#bookNotePanel label.note-prefix { cursor: pointer; }
+#bookNotePanel .note-prefix input { width: 1em; height: 1em; margin: 0; vertical-align: -.12em; cursor: pointer; }
+#bookNotePanel .note-highlight { background: #ffe58a; color: #392b00; border-radius: 3px; }
+.theme-dark #bookNotePanel .note-highlight { background: #705412; color: #fff2bd; }
+#bookNotePanel .note-rule {
+  background: linear-gradient(var(--line), var(--line)) center / calc(100% - 20px) 1px no-repeat;
+}
+#bookNotePanel .note-link { color: var(--accent); text-decoration: underline; text-underline-offset: .15em; cursor: pointer; }
+#bookNotePanel .note-code { background: var(--subtle); border-radius: 4px; }
+#bookNotePanel .note-em { font-style: italic; }
+#bookNotePanel .note-del { text-decoration: line-through; }
+#bookNoteLimit { color: var(--danger, #bc4343); font-size: 12px; }
+#bookNotePanel textarea:focus, #bookNotePanel .cm-focused { outline: 2px solid rgba(var(--accent-rgb), .46); }
 #noteConflict { color: var(--muted); font-size: 13px; }
 #remoteNote { margin: 5px 0; }
 @media (max-width: 960px) {

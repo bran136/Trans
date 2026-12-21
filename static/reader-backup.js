@@ -4,6 +4,8 @@
   const $ = id => document.getElementById(id), root = '/api/reader/backups';
   const csrf = document.querySelector('meta[name="csrf-token"]').content;
   const labels = { source: '原始书籍', reading: '目录、进度、书签与随手记', txt_backup: 'TXT 原文备份', audio: '服务器固定音频' };
+  const archiveLabel = (book, key) => key === 'reading' && book.has_note === false
+    ? '目录、进度与书签' : labels[key];
   const toolNames = { translation: '在线翻译', pdf: 'PDF 翻译', tts: '听书' }, toolLabels = { settings: '工具配置', credentials: '服务凭据' };
   let busy = false, preview = null, estimateTimer = 0, estimateGeneration = 0;
   let unlockedId = '', unlockedPassword = ''; // Memory only; never localStorage or task metadata.
@@ -174,7 +176,7 @@
       actions.append(button('删除', () => remove(job), 'ghost danger')); head.append(actions); row.append(head);
       const hours = Math.max(0, Math.ceil((job.expires_at * 1000 - Date.now()) / 3600000));
       row.append(node('p', `${job.kind === 'upload' ? '上传文件' : '服务器备份'}${job.encrypted ? ' · 已加密' : ''} · ${size(job.size)} · 约 ${hours} 小时后删除${job.status === 'error' ? ' · ' + job.message : ''}`));
-      for (const book of job.contents || []) row.append(node('p', `${bookLabel(book)} · ${book.items.map(k => labels[k]).join(' / ')}`));
+      for (const book of job.contents || []) row.append(node('p', `${bookLabel(book)} · ${book.items.map(k => archiveLabel(book, k)).join(' / ')}`));
       const toolItems = new Set((job.tool_contents || []).flatMap(tool => tool.items));
       row.append(node('p', job.contents?.length || job.tool_contents?.length
         ? `工具配置：${toolItems.has('settings') ? '有' : '无'} · 服务凭据：${toolItems.has('credentials') ? '有（已加密）' : '无'}`
@@ -205,7 +207,7 @@
         : book.merge_issue ? `无法合并：${book.merge_issue}` : '可合并';
       row.append(node('p', `固定音频：${audioStatus}`));
       const options = node('div', null, 'backup-options');
-      for (const [key, title] of Object.entries(labels)) options.append(checkbox(key, title, !!saved?.items.includes(key), !book.items.includes(key)));
+      for (const key of Object.keys(labels)) options.append(checkbox(key, archiveLabel(book, key), !!saved?.items.includes(key), !book.items.includes(key)));
       row.prepend(bookHeader(book, options));
       row.append(options);
       const actions = node('div', null, 'backup-actions');
@@ -296,11 +298,14 @@
     if (items.includes('audio') && !audio_mode) { status('无法合并，请明确选择是否覆盖固定音频', 'error'); return; }
     if (!book.current && !items.includes('source')) { status('书架中没有原书，请同时选择原始书籍', 'error'); return; }
     if (items.includes('audio') && !book.compatible && (!items.includes('source') || !items.includes('reading'))) { status('音频与现有正文或目录不一致，请同时选择原书与目录进度书签', 'error'); return; }
-    const details = items.map(key => `${labels[key]}：${key === 'audio' ? audio_mode === 'merge' ? '合并' : '覆盖固定记录' : '覆盖'}`).join('\n');
+    const details = items.map(key => `${archiveLabel(book, key)}：${key === 'audio' ? audio_mode === 'merge' ? '合并' : '覆盖固定记录' : '覆盖'}`).join('\n');
     let impact = '';
     if (book.current && !book.compatible) {
       if (items.includes('source') && !items.includes('reading')) impact = '\n\n原书变化时：重置进度，旧书签与固定标记失效。';
       else if (items.includes('reading') && !items.includes('audio')) impact = '\n\n目录变化时：旧固定标记失效。';
+    }
+    if (book.current && items.includes('reading') && book.has_note === false) {
+      impact += '\n\n备份不含随手记，将保留现有随手记。';
     }
     if (!(await confirm('确认恢复所选项目', `${book.title}\n${details}${impact}`))) return;
     await operation(async () => { status('正在恢复所选项目…', 'pending');

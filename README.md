@@ -389,7 +389,9 @@ DeepSeek (¥xx.xx · 02:31)
 - 在阅读设置中可调整正文字号和行距（1.30 至 2.50 倍，默认 1.95 倍），设置保存在当前浏览器。
 - 阅读设置默认使用上下滚动，也可选择左右翻页，选择保存在当前浏览器。宽屏正文达到 900 像素时并排显示两页，窄屏和小屏手机横屏显示单页。左右滑动、点击正文两侧或底部箭头、按键盘左右键均可翻页，章节首尾可跨章。
 - 滚动时按最后完整可见的句子记录进度，翻页时按当前页组的起始句子记录，听书时跟随朗读位置。每 5 秒检查变化，返回书架或离开页面时补存进度。
-- 章节工具栏右侧的笔形按钮可展开本书的“随手记”。每本书一份，最多 2 万字。电脑拖动侧栏左边调整宽度，窄屏拖动面板上边调整高度，双击分隔条恢复默认。停笔约 1 秒后自动保存到服务器，标题旁显示保存状态。多设备修改发生冲突时，可对照两份内容后选择保留哪个版本。未保存的草稿只保留在当前页面中。
+- 点击笔形按钮可展开本书的“随手记”。每本书一份，最多 2 万字，字体跟随正文。电脑拖动侧栏左边调整宽度，窄屏拖动面板上边调整高度，双击分隔条恢复默认。停笔约 1 秒后自动保存到服务器，标题旁显示保存状态。多设备修改发生冲突时，可对照两份内容后选择保留哪个版本。未保存的草稿只保留在当前页面中。
+- 随手记可直接编辑排版后的文字，编辑时显示相应的 Markdown 标记。支持一至三级标题、粗体、斜体、删除线、行内代码、引用、`==高亮==`、独占一行的分割线 `---`、HTTP(S) 网址与 `[标题](网址)`。编辑框未聚焦时点链接即可打开，编辑中可按住 Ctrl 或 Command 点击。图片语法保留为文字，不执行 HTML。随手记按纯文本保存，编辑器加载失败时仍可输入。
+- 列表以 `- `、`+ `、`* ` 或 `1. ` 开头，标记后需留空格。任务列表用 `- [ ] 待办` 或 `- [x] 已完成`，点击复选框即可切换。按回车续写列表，在空列表项按回车退出。
 - 多设备保存时校验进度版本，同一页面的延迟请求不会覆盖较新的位置。其他页面已更新进度时会停止旧页面的同步，可点击提示旁的按钮跳转到最新进度；提示本身不中断阅读或听书。
 - 章节弹窗中的“书签”可保存当前选中的句子及其位置，支持跳转、删除和导出。每本书最多 200 个；正文重新解析后保留旧书签片段，并标记位置失效，避免错误跳转。
 - 阅读统计按书展示临时缓存、服务器固定及本机下载的容量、章节和覆盖率，点击明细可管理听书缓存。覆盖率按当前听书配置的句数去重计算，缺少句数统计时在后台补齐。停止听书 5 秒后或缓存、书籍内容变更后自动更新；手动刷新可重新读取进度并校准缓存统计。
@@ -811,6 +813,8 @@ ffprobe -version
 
 推送到 `master` 或向 `master` 提交 Pull Request 时，GitHub Actions 会在 Python 3.11、3.12 和 3.13 上检查 Python 与 JavaScript 语法、导入应用并运行回归测试。工作流见 [`.github/workflows/ci.yml`](.github/workflows/ci.yml)。
 
+更新随手记编辑器时，在 [`scripts/note-editor/`](scripts/note-editor/) 目录下执行 `npm ci --ignore-scripts` 和 `node build.mjs`，同步生成编辑器脚本及第三方许可清单。常规部署无需 Node.js。
+
 ## 许可证与致谢
 
 ### 许可证
@@ -818,18 +822,39 @@ ffprobe -version
 - 项目代码采用 GNU Affero General Public License v3.0，许可证全文见 [`LICENSE`](LICENSE)。
 - 如果修改后作为在线服务提供给用户使用，需要按 AGPL-3.0 向这些用户提供对应源码。
 - `static/fonts/` 中的字体不适用项目 AGPL；其版权和再分发条件见 [`FONT_LICENSES.md`](static/fonts/FONT_LICENSES.md) 与 [`OFL-1.1.txt`](static/fonts/OFL-1.1.txt)。
+- `static/vendor/` 下随项目分发的第三方代码保留各自的版权和许可声明，见下方致谢。
 - 外部贡献默认按 AGPL-3.0 许可进入本项目。
 
 ### 致谢
 
-感谢 [Zotero PDF2zh](https://github.com/guaguastandup/zotero-pdf2zh)、[PDFMathTranslate-next](https://github.com/PDFMathTranslate-next/PDFMathTranslate-next) 和 [BabelDOC](https://github.com/funstory-ai/BabelDOC) 的作者与贡献者。PDF 翻译通过 HTTP 调用独立部署的 Zotero PDF2zh 服务，由后两者完成翻译与排版；Trans 不打包上述项目的代码。
+感谢以下开源项目的作者与贡献者。
 
-上述项目采用 AGPL-3.0，部署和分发时请遵守各自许可证，并参阅上游仓库的使用说明。
+#### 随项目分发的组件与字体
 
-本地 PDF 页数识别使用 [PDF-LIB](https://github.com/Hopding/pdf-lib)（MIT 许可），本库及捆绑依赖的许可声明见 `static/vendor/pdf-lib/LICENSES.txt`。
+| 项目 | 用途 | 许可证 | 版权与许可声明 |
+| --- | --- | --- | --- |
+| [CodeMirror 6](https://codemirror.net/) | 随手记编辑 | MIT | [CodeMirror 及其依赖](static/vendor/codemirror/LICENSES.txt) |
+| [PDF-LIB](https://github.com/Hopding/pdf-lib) | 浏览器端 PDF 页数识别 | MIT | [PDF-LIB 及其依赖](static/vendor/pdf-lib/LICENSES.txt) |
+| 霞鹜文楷、思源宋体、思源黑体、清松手写体、写意体、随峰体 Plus | 阅读排版 | [SIL OFL 1.1](static/fonts/OFL-1.1.txt) | [字体来源与版权声明](static/fonts/FONT_LICENSES.md) |
 
-双重验证使用 [PyOTP](https://github.com/pyauth/pyotp)（[MIT](https://github.com/pyauth/pyotp/blob/develop/LICENSE)），本地二维码使用 [Segno](https://github.com/heuer/segno)（[BSD-3-Clause](https://github.com/heuer/segno/blob/master/LICENSE)）；通过 Python 依赖安装，分发时须保留其版权、许可及免责声明。
+#### Python 依赖
 
-通行密钥使用浏览器原生 WebAuthn API，服务端验证使用 [py_webauthn](https://github.com/duo-labs/py_webauthn)（[BSD-3-Clause](https://github.com/duo-labs/py_webauthn/blob/master/LICENSE)）；通过 Python 依赖安装，分发时须保留该库及其依赖的许可声明。
+| 用途 | 项目 | 许可证 |
+| --- | --- | --- |
+| Web 框架与工具库 | [Flask](https://flask.palletsprojects.com/)、[Werkzeug](https://werkzeug.palletsprojects.com/) | BSD-3-Clause |
+| WSGI 服务器 | [Gunicorn](https://gunicorn.org/) | MIT |
+| HTTP 客户端 | [Requests](https://requests.readthedocs.io/) | Apache-2.0 |
+| HTTP 连接管理 | [urllib3](https://urllib3.readthedocs.io/) | MIT |
+| 国际化域名处理 | [idna](https://github.com/kjd/idna) | BSD-3-Clause |
+| PDF 文本提取与译前检查 | [pypdf](https://github.com/py-pdf/pypdf) | [BSD-3-Clause](https://github.com/py-pdf/pypdf/blob/main/LICENSE) |
+| 双重验证 | [PyOTP](https://github.com/pyauth/pyotp) | [MIT](https://github.com/pyauth/pyotp/blob/develop/LICENSE) |
+| 二维码生成 | [Segno](https://github.com/heuer/segno) | [BSD-3-Clause](https://github.com/heuer/segno/blob/master/LICENSE) |
+| 通行密钥验证 | [py_webauthn](https://github.com/duo-labs/py_webauthn) | [BSD-3-Clause](https://github.com/duo-labs/py_webauthn/blob/master/LICENSE) |
+| 备份加密 | [cryptography](https://github.com/pyca/cryptography) | [Apache-2.0 或 BSD-3-Clause](https://github.com/pyca/cryptography/blob/main/LICENSE) |
 
-备份加密使用 [cryptography](https://github.com/pyca/cryptography)（[Apache-2.0 或 BSD-3-Clause](https://github.com/pyca/cryptography/blob/main/LICENSE)），通过 Python 依赖安装，分发时保留其许可声明。
+依赖版本范围见 [`requirements.txt`](requirements.txt)。再分发上述组件及其依赖时，须按所分发版本的许可证要求保留版权声明、许可文本及免责声明。
+
+#### 外部服务与工具
+
+- **PDF 翻译与排版**通过独立部署的 [Zotero PDF2zh](https://github.com/guaguastandup/zotero-pdf2zh) 服务调用 [PDFMathTranslate-next](https://github.com/PDFMathTranslate-next/PDFMathTranslate-next) 和 [BabelDOC](https://github.com/funstory-ai/BabelDOC)。三者均采用 AGPL-3.0，Trans 不随附其代码。
+- **音频转码与分析**使用系统安装的 [FFmpeg 和 ffprobe](https://ffmpeg.org/)。Trans 不随附其二进制文件，再分发时适用[相应构建版本的许可条款](https://ffmpeg.org/legal.html)。
