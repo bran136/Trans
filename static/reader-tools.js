@@ -246,12 +246,12 @@
         dialog.close();
         stopListening(false, false);
         try {
-          await loadChapter(item.chapter, item.sentence);
+          if (!await loadChapter(item.chapter, item.sentence)) return;
           if (readerState.currentBookId !== targetBook) return;
           const active = document.querySelector(`.reader-sentence[data-index="${item.sentence}"]`);
           const paragraph = active?.closest('.reader-paragraph');
           paragraph?.querySelectorAll('.reader-sentence').forEach(span => markMatches(span, targetQuery));
-          active?.scrollIntoView({ block: 'center' });
+          scrollActiveSentence('instant');
         } catch (error) { setStatus(error.message); }
       });
       results.append(button);
@@ -334,4 +334,250 @@
   }
   window.addEventListener('storage', event => { if (event.key === 'readerTextEdit') refreshEditedBook(); });
   window.addEventListener('pageshow', refreshEditedBook);
+})();
+
+// Keep unsaved drafts attached to their book, even if navigation beats a save.
+const readerNotes = (() => {
+  const field = $('bookNoteText'), toggle = $('bookNoteBtn');
+  const resolveButton = $('resolveBookNote'), drafts = new Map();
+  let current = null;
+  const dirty = note => note.loaded && (note.uncertain || note.text !== note.saved);
+
+  async function requestNote(note, options = {}) {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 15000);
+    try {
+      return await api('/api/books/' + note.id + '/note', { ...options, signal: controller.signal });
+    } catch (error) {
+      if (controller.signal.aborted) throw new Error('请求超时，请重试');
+      throw error;
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+
+  function markDraft() {
+    const draft = drafts.get(readerState.currentBookId);
+    const warning = draft?.error ? '随手记未保存，点击重试' : '';
+    toggle.classList.toggle('save-error', !!warning);
+    toggle.title = warning || '随手记';
+    toggle.setAttribute('aria-label', toggle.title);
+  }
+
+  function render(note) {
+    markDraft();
+    if (current !== note) return;
+    field.disabled = !note.loaded;
+    if (field.value !== note.text) field.value = note.text;
+    $('noteConflict').hidden = !note.conflict;
+    $('remoteNote').value = note.conflict?.text || '';
+    const error = $('bookNoteError');
+    error.hidden = !note.error;
+    error.querySelector('span').textContent = note.error || '';
+    resolveButton.textContent = note.conflict ? '保留本地版' : '重试';
+    const status = note.busy ? (note.loaded ? '保存中…' : '读取中…')
+      : !note.loaded ? '读取失败' : dirty(note) || note.conflict ? '未保存' : '已保存';
+    if ($('bookNoteStatus').textContent !== status) $('bookNoteStatus').textContent = status;
+  }
+
+  async function load(note) {
+    note.busy = true;
+    note.error = '';
+    render(note);
+    try {
+      const result = await requestNote(note);
+      Object.assign(note, { loaded: true, saved: result.text, text: result.text, revision: result.revision });
+    } catch (error) {
+      note.error = error.message || '读取失败，请重试';
+    } finally {
+      note.busy = false;
+      render(note);
+    }
+  }
+
+  async function save(note) {
+    clearTimeout(note.timer);
+    note.timer = null;
+    if (note.deleted || note.busy || note.conflict || note.composing || !dirty(note)) return;
+    const text = note.text;
+    note.busy = true;
+    note.error = '';
+    render(note);
+    try {
+      const result = await requestNote(note, {
+        method: 'PUT', body: JSON.stringify({ text, revision: note.revision }), keepalive: text.length < 10000,
+      });
+      note.uncertain = false;
+      note.saved = text;
+      note.revision = result.revision;
+    } catch (error) {
+      note.conflict = error.data?.note;
+      // After a lost response even an edit back to the original text may need saving.
+      note.uncertain = !note.conflict && (!error.status || error.status >= 500);
+      if (note.conflict?.text === text) {
+        note.saved = text;
+        note.revision = note.conflict.revision;
+        note.conflict = null;
+      } else {
+        note.error = note.conflict ? '其他设备已修改，请核对两个版本' : error.message || '保存失败，请重试';
+      }
+    } finally {
+      note.busy = false;
+    }
+    if (note.deleted) return;
+    if (!dirty(note) && !note.conflict) drafts.delete(note.id);
+    else if (!note.error && !note.timer && !note.composing) save(note);
+    if (note.error) clearTimeout(note.timer);
+    render(note);
+  }
+
+  function close() {
+    if (!current) return;
+    const note = current;
+    field.blur();
+    note.composing = false;
+    current = null;
+    readerPages.preservePosition(() => { $('bookNotePanel').hidden = true; });
+    toggle.setAttribute('aria-expanded', 'false');
+    field.value = $('remoteNote').value = '';
+    if (!note.error) save(note);
+  }
+
+  toggle.addEventListener('click', () => {
+    if (current) return close();
+    const id = readerState.currentBookId;
+    if (!id || id !== readerState.displayedBookId) return;
+    current = drafts.get(id) || { id, text: '', saved: '' };
+    readerPages.preservePosition(() => { $('bookNotePanel').hidden = false; });
+    toggle.setAttribute('aria-expanded', 'true');
+    if (current.loaded) render(current);
+    else load(current);
+  });
+  $('closeBookNote').addEventListener('click', close);
+  new MutationObserver(() => {
+    if ($('readingView').hidden || (current && current.id !== readerState.currentBookId)) close();
+    markDraft();
+  }).observe($('readingView'), { attributes: true, attributeFilter: ['hidden'] });
+
+  function edit() {
+    const note = current;
+    if (!note?.loaded) return;
+    // A fresh edit can retry a failed save. Never resolve a conflict implicitly.
+    if (field.value !== note.text && !note.conflict) note.error = '';
+    note.text = field.value;
+    clearTimeout(note.timer);
+    note.timer = null;
+    if (dirty(note) || note.busy || note.conflict) drafts.set(note.id, note);
+    else drafts.delete(note.id);
+    if (!note.composing && !note.error && (dirty(note) || note.busy)) note.timer = setTimeout(() => save(note), 1000);
+    render(note);
+  }
+  field.addEventListener('input', edit);
+  field.addEventListener('compositionstart', () => {
+    if (current) {
+      current.composing = true;
+      clearTimeout(current.timer);
+    }
+  });
+  field.addEventListener('compositionend', () => { if (current) { current.composing = false; edit(); } });
+  resolveButton.addEventListener('click', async () => {
+    const note = current;
+    if (!note || note.busy) return;
+    if (!note.loaded) return load(note);
+    if (note.conflict) {
+      if (!await requestActionConfirmation({ title: '保存本地版', message: '用当前编辑框中的内容替换其他设备保存的随手记？',
+        confirmLabel: '确认替换', danger: true }) || note !== current) return;
+      note.revision = note.conflict.revision;
+      note.saved = note.conflict.text;
+      note.error = '';
+      note.conflict = null;
+      if (!dirty(note)) drafts.delete(note.id);
+      render(note);
+    }
+    save(note);
+  });
+  $('useRemoteNote').addEventListener('click', async () => {
+    const note = current;
+    if (!note?.conflict || !await requestActionConfirmation({ title: '采用其他设备的版本',
+      message: '这将丢弃本地未保存的更改。', confirmLabel: '采用', danger: true }) || note !== current) return;
+    note.text = note.saved = note.conflict.text;
+    note.revision = note.conflict.revision;
+    note.conflict = null;
+    note.error = '';
+    drafts.delete(note.id);
+    render(note);
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden && current && !current.error) save(current);
+  });
+  window.addEventListener('beforeunload', event => {
+    if (drafts.size) { event.preventDefault(); event.returnValue = true; }
+  });
+
+  function discard(bookId) {
+    const note = drafts.get(bookId);
+    if (note) {
+      note.deleted = true;
+      clearTimeout(note.timer);
+      drafts.delete(bookId);
+    }
+    if (current?.id === bookId) close();
+  }
+  return { close, discard };
+})();
+
+// The desktop divider and the bottom sheet remember separate local sizes.
+(() => {
+  const handle = $('noteResize'), panel = $('bookNotePanel');
+  const narrow = matchMedia('(max-width: 960px)');
+  const axis = () => narrow.matches ? 'height' : 'width';
+  const size = () => narrow.matches ? panel.offsetHeight : panel.offsetWidth;
+  const coordinate = event => narrow.matches ? event.clientY : event.clientX;
+  let drag = null;
+  for (const key of ['width', 'height']) {
+    const saved = Number(localStorage.getItem('readerNote-' + key));
+    if (saved > 0) panel.style.setProperty('--note-' + key, saved + 'px');
+  }
+  new ResizeObserver(() => {
+    if (panel.hidden) return;
+    const vertical = !narrow.matches;
+    handle.setAttribute('aria-orientation', vertical ? 'vertical' : 'horizontal');
+    handle.setAttribute('aria-valuemin', Math.round(parseFloat(getComputedStyle(panel)[vertical ? 'minWidth' : 'minHeight'])) || 0);
+    handle.setAttribute('aria-valuemax', vertical ? innerWidth : innerHeight);
+    handle.setAttribute('aria-valuenow', size());
+    handle.setAttribute('aria-valuetext', size() + ' 像素');
+  }).observe(panel);
+
+  function resize(value) {
+    readerPages.preservePosition(() => panel.style.setProperty('--note-' + axis(), value + 'px'));
+  }
+  function remember() {
+    localStorage.setItem('readerNote-' + axis(), String(size()));
+  }
+  handle.addEventListener('pointerdown', event => {
+    if (!event.isPrimary || event.button !== 0) return;
+    event.preventDefault();
+    drag = { id: event.pointerId, start: coordinate(event), size: size(), axis: axis() };
+    handle.setPointerCapture(event.pointerId);
+  });
+  handle.addEventListener('pointermove', event => {
+    if (drag?.id !== event.pointerId || drag.axis !== axis()) return;
+    resize(Math.max(0, drag.size + drag.start - coordinate(event)));
+  });
+  handle.addEventListener('lostpointercapture', event => {
+    if (drag?.id !== event.pointerId) return;
+    if (drag.axis === axis()) remember();
+    drag = null;
+  });
+  handle.addEventListener('keydown', event => {
+    const keys = narrow.matches ? ['ArrowUp', 'ArrowDown'] : ['ArrowLeft', 'ArrowRight'];
+    if (!keys.includes(event.key)) return;
+    event.preventDefault();
+    resize(size() + (event.key === keys[0] ? 24 : -24));
+    remember();
+  });
+  handle.addEventListener('dblclick', () => {
+    localStorage.removeItem('readerNote-' + axis());
+    readerPages.preservePosition(() => panel.style.removeProperty('--note-' + axis()));
+  });
 })();

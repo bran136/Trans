@@ -1,0 +1,256 @@
+/* One chapter DOM for both modes. Only the presentation uses page numbers. */
+function setupReaderPages() {
+  const view = $("readingView"), viewport = $("bookContent"), flow = $("bookFlow");
+  const enabled = () => view.classList.contains("paged");
+  const active = () => enabled() && !view.hidden && readerState.currentBookId
+    && readerState.currentBookId === readerState.displayedBookId;
+  let columns = 1, count = 1, spread = 0, stride = 0, anchor = null;
+  let anchorLine = 0, scrollOffset = null;
+  let pending = false, gesture = null, suppressClick = false, frame = 0;
+
+  function slide(offset = 0, animate = false) {
+    const motion = animate && !matchMedia("(prefers-reduced-motion: reduce)").matches;
+    flow.style.transition = motion ? "transform 220ms ease-out" : "none";
+    flow.style.transform = "translateX(" + (offset - spread * stride) + "px)";
+  }
+
+  // Both rects share the same transform, including during a swipe.
+  function spreadOf(element, line = 0) {
+    if (!element || !stride) return 0;
+    const rects = element.getClientRects();
+    const left = rects[Math.min(line, rects.length - 1)]?.left ?? 0;
+    return Math.max(0, Math.floor((left - flow.getBoundingClientRect().left + 1) / stride));
+  }
+
+  function atEnd() {
+    return stride > 0 && (spread + 1) * columns >= count;
+  }
+
+  function display(index, animate = false) {
+    spread = Math.max(0, Math.min(index, Math.ceil(count / columns) - 1));
+    slide(0, animate);
+    const first = spread * columns + 1;
+    const label = columns === 2 && first < count ? first + "–" + (first + 1) : first;
+    $("pageNumber").textContent = label + " / " + count + " 页";
+    $("prevPage").disabled = !spread && !readerState.currentChapter;
+    $("nextPage").disabled = atEnd() && readerState.currentChapter + 1 >= readerState.chapters.length;
+  }
+
+  function layout() {
+    if (!active() || !viewport.clientWidth || !flow.clientHeight) return;
+    const width = viewport.clientWidth;
+    columns = width >= 900 && !view.closest(".mobile-reading") ? 2 : 1;
+    const gap = Math.min(112, Math.max(32, Math.round(width * .065)));
+    // Use integral column widths to avoid accumulating fractional offsets in long chapters.
+    const unit = Math.floor(width / columns);
+    stride = unit * columns;
+    viewport.classList.toggle("spread", columns === 2);
+    flow.style.width = (stride - gap) + "px";
+    flow.style.setProperty("--columns", columns);
+    flow.style.setProperty("--gap", gap + "px");
+    flow.style.setProperty("--page-height", flow.clientHeight + "px");
+    const end = flow.lastElementChild?.getClientRects();
+    const last = end?.[end.length - 1];
+    count = last ? Math.max(1, Math.round((last.left - flow.getBoundingClientRect().left) / unit) + 1) : 1;
+    display(anchor === "end" ? Infinity : spreadOf(anchor, anchorLine));
+  }
+
+  function reflow() {
+    if (!active() || frame) return;
+    frame = requestAnimationFrame(() => { frame = 0; layout(); });
+  }
+
+  function open(index) {
+    scrollOffset = null;
+    gesture = null;
+    anchorLine = 0;
+    anchor = index ? readerState.sentenceElements[index] : null;
+    layout();
+  }
+
+  function follow(element, behavior) {
+    if (!active() || !element) return;
+    const target = spreadOf(element);
+    // A sentence may wrap from the previous page onto the current one.
+    if (target < spread && behavior === "smooth") {
+      const rects = element.getClientRects();
+      if (rects.length && rects[rects.length - 1].left - flow.getBoundingClientRect().left >= spread * stride) return;
+    }
+    anchorLine = 0;
+    scrollOffset = null;
+    anchor = element;
+    if (target !== spread) display(target, behavior === "smooth" && Math.abs(target - spread) === 1);
+  }
+
+  function firstMatching(elements, predicate) {
+    let low = 0, high = elements.length;
+    while (low < high) {
+      const mid = (low + high) >> 1;
+      if (predicate(elements[mid])) high = mid;
+      else low = mid + 1;
+    }
+    return low;
+  }
+
+  function land(index, animate = true) {
+    scrollOffset = null;
+    display(index, animate);
+    const spans = readerState.sentenceElements;
+    let sentence = firstMatching(spans, span => spreadOf(span) >= spread);
+    anchorLine = 0;
+    anchor = spans[sentence];
+    if (!anchor || spreadOf(anchor) !== spread) {
+      // A whole page may contain only a figure or a continuation of a long sentence.
+      // Keep the visible block as the layout anchor, without inventing sentence IDs.
+      sentence = Math.max(0, sentence - 1);
+      const blocks = flow.children;
+      const block = blocks[firstMatching(blocks, el => spreadOf(el) >= spread)];
+      if (block && spreadOf(block) === spread) {
+        anchor = block;
+      } else {
+        anchor = spans[sentence];
+        const left = flow.getBoundingClientRect().left + spread * stride;
+        if (anchor) anchorLine = firstMatching(anchor.getClientRects(), rect => rect.left >= left);
+      }
+    }
+    if (index === Infinity) anchor = "end";
+    else if (!spread) anchor = null;
+    if (readerState.reading || !spans.length) return;
+    highlightSentence(sentence);
+    readerState.progressSentence = sentence;
+    readerState.chapterComplete = atEnd();
+    saveProgressSoon();
+  }
+
+  async function turn(delta) {
+    if (!active() || pending) return;
+    markUserScrollIntent();
+    const next = spread + delta;
+    if (next >= 0 && next * columns < count) return land(next);
+    slide(0, true);
+    pending = true;
+    try {
+      await moveChapter(delta, delta < 0);
+    } catch (error) {
+      $("pageNumber").textContent = "加载失败，请重试";
+    } finally {
+      pending = false;
+    }
+  }
+
+  function scrollAnchor() {
+    if (readerState.reading) return activeSentenceElement();
+    if (!viewport.scrollTop) return null;
+    const top = Math.max(viewport.getBoundingClientRect().top, $("listenToolbar").getBoundingClientRect().bottom);
+    const spans = readerState.sentenceElements;
+    return spans[firstMatching(spans, span => span.getBoundingClientRect().bottom > top)] || spans.at(-1);
+  }
+
+  const offset = row => row.getBoundingClientRect().top - viewport.getBoundingClientRect().top;
+
+  function preservePosition(change) {
+    const row = !enabled() && !view.hidden && scrollAnchor();
+    const top = row && offset(row);
+    change();
+    if (row) viewport.scrollTop += offset(row) - top;
+    reflow();
+  }
+
+  function mode(paged) {
+    const change = !view.hidden && enabled() !== paged;
+    if (change && paged) {
+      anchorLine = 0;
+      anchor = scrollAnchor();
+      // A round trip should not recenter the first visible sentence on every switch.
+      scrollOffset = anchor ? offset(anchor) : null;
+      if (!readerState.reading && !readerState.progressFollowsAudio) {
+        readerState.progressSentence = Number(anchor?.dataset.index || 0);
+      }
+    }
+    view.classList.toggle("paged", paged);
+    for (const button of $("readingMode").children) {
+      button.setAttribute("aria-pressed", String((button.dataset.mode === "pages") === paged));
+    }
+    if (paged) {
+      viewport.scrollTop = 0;
+      layout();
+    } else {
+      gesture = null;
+      flow.removeAttribute("style");
+      if (change) {
+        const element = anchor === "end" ? flow.lastElementChild : anchor;
+        if (element && scrollOffset !== null) viewport.scrollTop += offset(element) - scrollOffset;
+        else if (element) element.scrollIntoView({ block: "center", behavior: "instant" });
+        else viewport.scrollTop = 0;
+      }
+    }
+  }
+
+  for (const button of $("readingMode").children) button.addEventListener("click", () => {
+    if (button.getAttribute("aria-pressed") === "true") return;
+    localStorage.setItem("readerMode", button.dataset.mode);
+    mode(button.dataset.mode === "pages");
+  });
+  mode(localStorage.getItem("readerMode") === "pages");
+  new ResizeObserver(reflow).observe(viewport);
+  new MutationObserver(reflow).observe(viewport, { attributes: true, attributeFilter: ["style"] });
+  document.fonts?.addEventListener("loadingdone", reflow);
+  flow.addEventListener("load", reflow, true);
+  flow.addEventListener("focusin", event => follow(event.target, "instant"));
+  $("prevPage").addEventListener("click", () => turn(-1));
+  $("nextPage").addEventListener("click", () => turn(1));
+  document.addEventListener("keydown", event => {
+    if (!active() || readerState.actionConfirmResolve || event.defaultPrevented || event.altKey || event.metaKey || event.ctrlKey
+        || document.querySelector("dialog[open]") || event.target.closest("input,select,textarea,[contenteditable],#bookNotePanel")) return;
+    const direction = { ArrowLeft: -1, PageUp: -1, ArrowRight: 1, PageDown: 1 }[event.key];
+    if (direction) {
+      event.preventDefault();
+      turn(direction);
+    }
+  });
+
+  viewport.addEventListener("pointerdown", event => {
+    suppressClick = false;
+    if (!event.isPrimary && gesture) {
+      gesture = null;
+      slide(0, true);
+    }
+    if (!active() || pending || event.pointerType === "mouse" || !event.isPrimary) return;
+    gesture = { id: event.pointerId, x: event.clientX, y: event.clientY, dx: 0 };
+  });
+  viewport.addEventListener("pointermove", event => {
+    if (!gesture || gesture.id !== event.pointerId) return;
+    const dx = event.clientX - gesture.x;
+    const dy = Math.abs(event.clientY - gesture.y);
+    if (!gesture.dx && dy >= 9 && dy > Math.abs(dx)) {
+      suppressClick = true;
+      gesture = null;
+      return;
+    }
+    if (!gesture.dx && Math.abs(dx) < 9) return;
+    if (!gesture.dx) viewport.setPointerCapture(event.pointerId);
+    suppressClick = true;
+    gesture.dx = dx;
+    const edge = dx > 0 ? spread === 0 : atEnd();
+    slide(edge ? dx / 5 : dx);
+  });
+  function finish(event) {
+    if (!gesture || gesture.id !== event.pointerId) return;
+    const dx = gesture.dx;
+    gesture = null;
+    if (event.type === "pointerup" && Math.abs(dx) >= Math.min(65, stride * .13)) turn(dx > 0 ? -1 : 1);
+    else if (dx) slide(0, true);
+  }
+  viewport.addEventListener("pointerup", finish);
+  viewport.addEventListener("pointercancel", finish);
+  viewport.addEventListener("click", event => {
+    if (!active() || !event.detail) return;
+    if (!suppressClick && (event.target.closest("button,a") || !getSelection()?.isCollapsed)) return;
+    const x = (event.clientX - viewport.getBoundingClientRect().left) / viewport.clientWidth;
+    if (!suppressClick && x > .15 && x < .85) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (!suppressClick) turn(x < .5 ? -1 : 1);
+  }, true);
+  return { enabled, atEnd, open, follow, preservePosition, last: () => land(Infinity, false) };
+}

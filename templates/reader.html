@@ -22,7 +22,7 @@
           <h1>在线读书</h1>
           <span id="readerStatus" hidden>本地书架</span>
         </div>
-        <nav class="reader-actions">
+        <nav id="readerActions" class="reader-actions">
           <a href="/">主页</a>
           <button id="statisticsBtn" type="button">统计</button>
           <button id="shelfBtn" type="button" hidden>书架</button>
@@ -48,12 +48,16 @@
         </section>
 
         <section id="readingView" class="reading-view" hidden>
-          <div class="reader-toolbar">
-            <button id="prevChapterBtn" type="button">上一章</button>
+          <div id="chapterToolbar" class="reader-toolbar">
+            <button id="prevChapterBtn" type="button" aria-label="上一章"><span>上一章</span></button>
             <button id="chapterSelectBtn" class="chapter-select-btn" type="button" aria-haspopup="dialog">
               <span id="chapterSelectLabel">选择章节</span>
             </button>
-            <button id="nextChapterBtn" type="button">下一章</button>
+            <button id="nextChapterBtn" type="button" aria-label="下一章"><span>下一章</span></button>
+            <button id="bookNoteBtn" type="button" aria-expanded="false" aria-controls="bookNotePanel" aria-label="随手记" title="随手记">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4H5a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h13a2 2 0 0 0 2-2v-7"/><path d="m15 6 3 3m-9 6 1-4 8-8a2.12 2.12 0 0 1 3 3l-8 8z"/></svg>
+              <span>随手记</span>
+            </button>
             <div id="readerProgressNotice" hidden><span id="readerProgressMessage" data-feedback-box role="status" hidden></span><button id="resumeLatestProgressBtn" type="button">跳转最新进度</button></div>
           </div>
           <div id="listenToolbar" class="listen-toolbar" hidden>
@@ -70,7 +74,35 @@
             <button id="sleepTimerBtn" class="sleep-timer-btn" type="button">定时</button>
             <span id="listenStatus">点击句子可从该句开始读</span>
           </div>
-          <article id="bookContent" class="book-content empty">选择一本书开始阅读</article>
+          <article id="bookContent" class="book-content empty"><div id="bookFlow">选择一本书开始阅读</div></article>
+          <nav id="pageNav" aria-label="章节翻页" hidden>
+            <button id="pageMenu" type="button" aria-controls="readerActions chapterToolbar" aria-expanded="false" hidden>
+              <svg width="16" height="16" viewBox="0 0 20 20" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M3 5h14M3 10h14M3 15h14"/></svg>
+              菜单
+            </button>
+            <button id="prevPage" type="button" aria-label="上一页">‹</button>
+            <span id="pageNumber" aria-live="polite"></span>
+            <button id="nextPage" type="button" aria-label="下一页">›</button>
+          </nav>
+          <aside id="bookNotePanel" aria-label="随手记" hidden>
+            <div id="noteResize" role="separator" tabindex="0" aria-label="调整随手记大小" aria-controls="bookNotePanel" title="拖动调整大小，双击恢复默认"></div>
+            <div class="book-note-head">
+              <strong>随手记</strong>
+              <span id="bookNoteStatus" role="status" aria-live="polite"></span>
+              <button type="button" id="closeBookNote" aria-label="收起随手记" title="收起随手记">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
+              </button>
+            </div>
+            <div id="bookNoteError" hidden>
+              <span role="alert"></span>
+              <button type="button" id="resolveBookNote">重试</button>
+            </div>
+            <div id="noteConflict" hidden>
+              <label>其他设备的版本<textarea id="remoteNote" readonly rows="3"></textarea></label>
+              <button type="button" id="useRemoteNote">采用此版本</button>
+            </div>
+            <textarea id="bookNoteText" maxlength="20000" placeholder="记下读到这里的想法…" aria-label="本书随手记"></textarea>
+          </aside>
         </section>
       </main>
     </div>
@@ -232,9 +264,20 @@
             <button id="closeSettingsBtn" type="button">关闭</button>
           </div>
         </div>
-        <label class="setting-row font-size-setting">
+        <div class="setting-row" role="group" aria-label="阅读模式">
+          <span>阅读模式</span>
+          <div id="readingMode">
+            <button type="button" data-mode="scroll" aria-pressed="true">上下滚动</button>
+            <button type="button" data-mode="pages" aria-pressed="false">左右翻页</button>
+          </div>
+        </div>
+        <label class="setting-row reading-slider">
           <span>字号 <span id="fontValue">18</span></span>
           <input id="fontInput" type="range" min="15" max="24" step="1" value="18">
+        </label>
+        <label class="setting-row reading-slider">
+          <span>行距 <span id="lineHeightValue">1.95 倍</span></span>
+          <input id="lineHeightInput" aria-label="正文行距" type="range" min="1.3" max="2.5" step="0.05" value="1.95">
         </label>
         <div class="setting-row">
           <span>字体</span>
@@ -393,6 +436,7 @@
     <script src="{{ asset_url('select-menu.js') }}"></script>
     <script src="{{ asset_url('reader-audio.js') }}"></script>
     <script src="{{ asset_url('reader-stream.js') }}"></script>
+    <script src="{{ asset_url('reader-pages.js') }}"></script>
     <script src="{{ asset_url('reader.js') }}"></script>
     <script src="{{ asset_url('reader-tools.js') }}"></script>
   </body>

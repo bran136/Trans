@@ -229,7 +229,7 @@ class ReadingBackups:
                 if book.get("cover_name"):
                     names.append(book["cover_name"])
             if "reading" in items:
-                names += ["book.json", "progress.json", "bookmarks.json"]
+                names += ["book.json", "progress.json", "bookmarks.json", "note.json"]
             if "txt_backup" in items:
                 names.append(".source-before-edit")
             for name in names:
@@ -337,9 +337,9 @@ class ReadingBackups:
         directory = self.b.book_dir(identity)
         if not (directory / "book.json").exists():
             return ""
-        # Include progress and bookmarks: an open reader changing either invalidates a preview.
+        # Include progress, bookmarks and notes: an open reader changing either invalidates a preview.
         values = []
-        for name in ("book.json", "progress.json", "bookmarks.json", ".source-before-edit"):
+        for name in ("book.json", "progress.json", "bookmarks.json", "note.json", ".source-before-edit"):
             try:
                 s = (directory / name).stat()
                 values.append((name, s.st_ino, s.st_size, s.st_mtime_ns))
@@ -380,7 +380,7 @@ class ReadingBackups:
                     names.add(book["cover_name"])
             if "reading" in items:
                 b.write_json_atomic(destination / "book.json", book)
-                names.add("bookmarks.json")
+                names.update(("bookmarks.json", "note.json"))
             if "txt_backup" in items:
                 names.add(".source-before-edit")
             for name in names:
@@ -549,8 +549,12 @@ class ReadingBackups:
                 if book.get("cover_name"):
                     allowed.add(book["cover_name"])
             if "reading" in book["items"]:
-                allowed.update(("book.json", "progress.json", "bookmarks.json"))
+                allowed.update(("book.json", "progress.json", "bookmarks.json", "note.json"))
                 required.add("book.json")
+                if prefix + "note.json" in names:
+                    if archive.getinfo(prefix + "note.json").file_size > 128 * 1024:
+                        raise ValueError("备份中的随手记过大")
+                    self.b.validate_book_note(read_json(archive, prefix + "note.json"))
             if "txt_backup" in book["items"]:
                 allowed.add(".source-before-edit")
             if "audio" in book["items"]:
@@ -785,7 +789,7 @@ class ReadingBackups:
             local = name[len(prefix):]
             return (local == "descriptor.json" or
                     "source" in items and local in {entry["stored_name"], entry.get("cover_name")} or
-                    "reading" in items and local in {"book.json", "progress.json", "bookmarks.json"} or
+                    "reading" in items and local in {"book.json", "progress.json", "bookmarks.json", "note.json"} or
                     "txt_backup" in items and local == ".source-before-edit" or
                     "audio" in items and local == "audio-refs.json")
         names = [name for name in entry["files"] if wanted(name)]
@@ -816,7 +820,7 @@ class ReadingBackups:
             # Preserve unselected durable data; derived indexes are rebuilt after a content restore.
             keep = []
             if current:
-                keep = [current["stored_name"], current.get("cover_name"), ".source-before-edit", "bookmarks.json"]
+                keep = [current["stored_name"], current.get("cover_name"), ".source-before-edit", "bookmarks.json", "note.json"]
             with b.READER_IO_LOCK:
                 if self.fingerprint(identity) != token:
                     raise ValueError("书籍已变化，请刷新对比后确认")
@@ -857,6 +861,12 @@ class ReadingBackups:
             b.write_private_text_atomic(incoming / "search-revision", book.get("content_revision", "original"))
             (incoming / "progress.json").unlink(missing_ok=True)
             (incoming / "descriptor.json").unlink(missing_ok=True)
+            # Older archives lack notes. Keep the existing file in that case.
+            if prefix + "note.json" in names:
+                note_path = incoming / "note.json"
+                note = json.loads(note_path.read_text(encoding="utf-8"))
+                b.validate_book_note(note)
+                b.write_json_atomic(note_path, {**note, "revision": uuid.uuid4().hex})
             bookmark_path = incoming / "bookmarks.json"
             if bookmark_path.exists():
                 bookmarks = json.loads(bookmark_path.read_text())

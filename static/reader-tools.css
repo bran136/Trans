@@ -1,5 +1,4 @@
 /* Search uses the existing reader palette in both themes. */
-.reader-body .reader-toolbar { grid-template-columns: auto minmax(0, 1fr) auto; }
 .reader-body .reader-dialog.chapter-select-dialog { width: min(780px, calc(100vw - 24px)); }
 .reader-body .chapter-select-dialog .dialog-panel { max-height: calc(100dvh - 32px); gap: 12px; }
 .book-search-tabs { display: flex; gap: 6px; }

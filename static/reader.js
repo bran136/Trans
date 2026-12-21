@@ -198,43 +198,66 @@ function normalizeFontId(fontId) {
 
 function setupReaderViewport() {
   const mobile = window.matchMedia("(max-width: 760px)");
-  const navigation = document.querySelector(".reader-actions");
+  const landscapePhone = window.matchMedia("(pointer: coarse) and (max-height: 520px) and (max-width: 960px)");
+  const navigation = $("readerActions");
+  const topbar = navigation.parentElement;
+  const toolbar = $("chapterToolbar");
   const reading = $("readingView");
   const content = $("bookContent");
-  const controls = $("listenToolbar");
-  let offset = 0;
-  let controlsHeight = 0;
-  let pending = false;
-  const schedule = () => {
-    if (pending || (!mobile.matches && offset === 0 && controlsHeight === 0)) return;
-    pending = true;
-    window.requestAnimationFrame(() => {
-      pending = false;
-      let next = 0;
-      if (mobile.matches && !reading.hidden) {
-        // Matching inner padding lets the first scroll hide the title before
-        // moving the content, without changing the available scroll distance.
-        next = Math.min(navigation.offsetTop, Math.max(0, content.scrollTop));
+  const footer = $("pageNav");
+  const notice = $("readerProgressNotice");
+  const chapters = [$("prevChapterBtn"), $("chapterSelectBtn"), $("nextChapterBtn")];
+  const menu = $("pageMenu");
+  const note = $("bookNoteBtn");
+
+  function expandMenu(open) {
+    document.body.classList.toggle("page-menu-open", open);
+    menu.setAttribute("aria-expanded", String(open));
+  }
+  function syncPageControls() {
+    const compact = (mobile.matches || landscapePhone.matches) && !reading.hidden;
+    const paged = reading.classList.contains("paged");
+    if (compact !== document.body.classList.contains("mobile-reading")) {
+      document.body.classList.toggle("mobile-reading", compact);
+      expandMenu(false);
+      menu.hidden = !compact;
+      if (compact) {
+        footer.append(note);
+        toolbar.append(navigation);
+        reading.prepend(notice);
+      } else {
+        topbar.append(navigation);
+        toolbar.append(note, notice);
       }
-      const height = mobile.matches ? controls.getBoundingClientRect().height : 0;
-      if (height !== controlsHeight) {
-        controlsHeight = height;
-        reading.style.setProperty("--reader-listen-height", `${height}px`);
-      }
-      if (next === offset) return;
-      offset = next;
-      document.body.style.setProperty("--reader-heading-offset", `${offset}px`);
-    });
-  };
-  const resize = new ResizeObserver(schedule);
-  const mutation = new MutationObserver(schedule);
-  content.addEventListener("scroll", schedule, { passive: true });
-  resize.observe(content);
-  resize.observe(controls);
-  mutation.observe(content, { childList: true });
-  mutation.observe(reading, { attributes: true, attributeFilter: ["hidden"] });
-  mobile.addEventListener("change", schedule);
-  schedule();
+    }
+    // Move the original controls so chapter selection and search keep their state.
+    const chapterFooter = compact && !paged;
+    if (chapterFooter !== footer.contains(chapters[0])) {
+      if (chapterFooter) menu.after(...chapters);
+      else toolbar.prepend(...chapters);
+    }
+    footer.hidden = !compact && !paged;
+    footer.setAttribute("aria-label", chapterFooter ? "章节导航" : "章节翻页");
+  }
+  menu.addEventListener("click", () => expandMenu(menu.getAttribute("aria-expanded") !== "true"));
+  reading.addEventListener("click", event => {
+    if (menu.getAttribute("aria-expanded") !== "true" || !content.contains(event.target)) return;
+    // Only a body tap dismisses the menu here. Keep it open behind reader dialogs.
+    event.stopPropagation();
+    event.preventDefault();
+    expandMenu(false);
+  }, true);
+  document.addEventListener("keydown", event => {
+    if (event.key !== "Escape" || !document.body.classList.contains("page-menu-open")
+        || document.querySelector("dialog[open]") || readerState.actionConfirmResolve) return;
+    expandMenu(false);
+    menu.focus({ preventScroll: true });
+  });
+
+  new MutationObserver(syncPageControls).observe(reading, { attributes: true, attributeFilter: ["hidden", "class"] });
+  mobile.addEventListener("change", syncPageControls);
+  landscapePhone.addEventListener("change", syncPageControls);
+  syncPageControls();
 }
 
 function lockReaderScroll() {
@@ -1975,7 +1998,7 @@ function openDeleteBookConfirm(book) {
   cancelButton.disabled = false;
   cancelButton.textContent = "取消";
   showDeleteBookConfirmMessage(
-    `确定删除《${book.title || "未命名书籍"}》吗？服务器书籍、固定缓存和当前浏览器缓存都会删除，且无法恢复。`,
+    `确定删除《${book.title || "未命名书籍"}》吗？书籍、随手记、书签、固定缓存和当前浏览器缓存都会删除，且无法恢复。`,
   );
   parentPanel.inert = true;
   manageDialog.appendChild(overlay);
@@ -2010,6 +2033,7 @@ async function confirmDeleteBook() {
   showDeleteBookConfirmMessage(`正在删除《${book.title || "未命名书籍"}》及服务器缓存…`);
   try {
     await api(`/api/books/${book.id}`, { method: "DELETE" });
+    readerNotes.discard(book.id);
     const deletedCurrentBook = readerState.currentBookId === book.id;
     readerState.books = readerState.books.filter((item) => item.id !== book.id);
     renderBooks();
@@ -2227,6 +2251,7 @@ async function openBook(bookId, chapter = 0, sentence = 0, addHistory = true, la
   window.clearTimeout(readerState.saveTimer);
   readerState.saveTimer = null;
   readerState.displayedBookId = "";
+  if (readerState.currentBookId !== bookId) readerNotes.close();
   readerState.currentBookId = bookId;
   setStatus("正在打开书籍…");
   // Returning to a book must not fetch a new writer version before this page's
@@ -2356,6 +2381,8 @@ function renderChapterSelect() {
 function syncChapterSelection() {
   const currentIndex = Number(readerState.currentChapter);
   const current = readerState.chapters.find((chapter) => Number(chapter.index) === currentIndex);
+  $("prevChapterBtn").disabled = currentIndex <= 0;
+  $("nextChapterBtn").disabled = currentIndex >= readerState.chapters.length - 1;
   $("chapterSelectLabel").textContent = current?.title || "选择章节";
   $("chapterSelectList").querySelectorAll(".chapter-select-option").forEach((button) => {
     const selected = Number(button.dataset.chapterIndex) === currentIndex;
@@ -2411,7 +2438,9 @@ async function loadChapter(chapterIndex, sentenceIndex = 0, expectedRevision = n
   renderChapter(data.chapter);
   highlightSentence(sentenceIndex, false);
   readerState.progressSentence = readerState.currentSentence;
-  if (data.chapter.epub && !readerState.currentSentence && data.chapter.paragraphs[0]?.type === "image") {
+  if (readerPages.enabled()) {
+    readerPages.open(readerState.currentSentence);
+  } else if (data.chapter.epub && !readerState.currentSentence && data.chapter.paragraphs[0]?.type === "image") {
     $("bookContent").scrollTop = 0;
   } else {
     scrollActiveSentence("instant");
@@ -2469,8 +2498,8 @@ function renderChapter(chapter) {
   if ($("epubNoteDialog")?.open) $("epubNoteDialog").close();
   readerState.currentChapterData = chapter;
   readerState.displayedBookId = readerState.currentBookId;
-  const content = $("bookContent");
-  content.classList.remove("empty");
+  const content = $("bookFlow");
+  $("bookContent").classList.remove("empty");
   content.innerHTML = "";
   readerState.sentences = [];
   readerState.chapterComplete = false;
@@ -2529,7 +2558,7 @@ function renderChapter(chapter) {
     if (!continued) content.appendChild(p);
   });
   if (!hasRenderableContent) {
-    content.classList.add("empty");
+    $("bookContent").classList.add("empty");
     content.textContent = "本章没有可阅读文本";
   }
   readerState.sentenceElements = [...content.querySelectorAll(".reader-sentence")];
@@ -2562,6 +2591,7 @@ function handleSentenceTap(event, index) {
 function focusSentence(index, read = false) {
   if (!readerState.reading) readerState.progressFollowsAudio = false;
   highlightSentence(index, !read);
+  if (readerPages.enabled() && !readerState.reading) readerState.progressSentence = readerState.currentSentence;
   saveProgressSoon();
   if (read) startListeningFrom(index).catch((error) => setListenStatus(error.message));
 }
@@ -2572,6 +2602,7 @@ function activeSentenceElement() {
 
 function scrollActiveSentence(behavior = "smooth") {
   const active = activeSentenceElement();
+  if (readerPages.enabled()) return readerPages.follow(active, behavior);
   if (active) active.scrollIntoView({ block: "center", behavior });
 }
 
@@ -2611,6 +2642,10 @@ function updateProgressFromScroll(save = true) {
   if (readerState.reading || readerState.progressFollowsAudio || !readerState.currentBookId
       || readerState.displayedBookId !== readerState.currentBookId || $("readingView").hidden
       || document.querySelector("dialog[open]") || !readerState.sentenceElements.length) return;
+  if (readerPages.enabled()) {
+    readerState.chapterComplete = readerPages.atEnd();
+    return;
+  }
   const content = $("bookContent");
   const bounds = content.getBoundingClientRect();
   const contained = getComputedStyle(content).overflowY !== "visible";
@@ -3342,7 +3377,7 @@ async function toggleListeningPause() {
   syncReaderWakeLock();
 }
 
-async function moveChapter(delta) {
+async function moveChapter(delta, lastPage = false) {
   const next = readerState.currentChapter + delta;
   if (next < 0 || next >= readerState.chapters.length) {
     return;
@@ -3350,14 +3385,27 @@ async function moveChapter(delta) {
   const shouldResume = readerState.reading && !readerState.paused;
   stopListening(false, false);
   if (!await loadChapter(next, 0)) return;
-  if (shouldResume) await startListeningFrom(0);
+  if (lastPage && readerPages.enabled()) readerPages.last();
+  if (shouldResume) await startListeningFrom(readerState.currentSentence);
 }
 
 function updateReaderFont() {
   const value = $("fontInput").value;
   $("fontValue").textContent = value;
-  $("bookContent").style.setProperty("--reader-font-size", `${value}px`);
+  readerPages.preservePosition(() => {
+    $("bookContent").style.setProperty("--reader-font-size", `${value}px`);
+  });
   window.localStorage.setItem("readerFontSize", value);
+}
+
+function updateReaderLineHeight() {
+  const input = $("lineHeightInput");
+  const label = input.valueAsNumber.toFixed(2) + " 倍";
+  $("lineHeightValue").textContent = label;
+  input.setAttribute("aria-valuetext", label);
+  readerPages.preservePosition(() => {
+    $("bookContent").style.setProperty("--reader-line-height", input.value);
+  });
 }
 
 async function openReaderFontCache() {
@@ -3550,13 +3598,20 @@ async function updateReaderFontFamily(fontId = "", announce = true, allowDownloa
   const value = normalizeFontId(fontId || active?.dataset.font || "system");
   const generation = ++fontApplyGeneration;
   const content = $("bookContent");
+  const applyFamily = family => readerPages.preservePosition(() => {
+    if (FONT_WEB_FAMILIES[value] && family !== FONT_FAMILIES.system) {
+      content.style.removeProperty("--reader-font-family");
+      void content.offsetWidth;
+    }
+    content.style.setProperty("--reader-font-family", family);
+  });
   window.localStorage.setItem("readerFontFamily", value);
   document.querySelectorAll(".font-option").forEach((button) => {
     button.classList.toggle("active", button.dataset.font === value);
   });
   if (!FONT_WEB_FAMILIES[value]) {
     content.dataset.fontState = "ready";
-    content.style.setProperty("--reader-font-family", FONT_FAMILIES[value] || FONT_FAMILIES.system);
+    applyFamily(FONT_FAMILIES[value] || FONT_FAMILIES.system);
     return;
   }
   content.dataset.fontState = "loading";
@@ -3570,14 +3625,12 @@ async function updateReaderFontFamily(fontId = "", announce = true, allowDownloa
   if (generation !== fontApplyGeneration) return;
   if (!loaded) {
     content.dataset.fontState = "failed";
-    content.style.setProperty("--reader-font-family", FONT_FAMILIES.system);
+    applyFamily(FONT_FAMILIES.system);
     if (announce) setStatus("字体加载失败，已临时使用系统字体");
     return;
   }
   content.dataset.fontState = "ready";
-  content.style.removeProperty("--reader-font-family");
-  void content.offsetWidth;
-  content.style.setProperty("--reader-font-family", FONT_FAMILIES[value]);
+  applyFamily(FONT_FAMILIES[value]);
   if (announce && readerState.currentBook) setStatus(readerState.currentBook.title);
   const selectedButton = document.querySelector(`.font-option[data-font="${value}"]`);
   if (selectedButton) selectedButton.style.fontFamily = FONT_FAMILIES[value];
@@ -3646,6 +3699,9 @@ function renderFontPicker() {
 }
 
 async function restoreReaderSettings() {
+  const savedHeight = window.localStorage.getItem("readerLineHeight");
+  if (savedHeight) $("lineHeightInput").value = savedHeight;
+  updateReaderLineHeight();
   await activateLocalKaiFont();
   const savedSize = window.localStorage.getItem("readerFontSize");
   if (savedSize) $("fontInput").value = savedSize;
@@ -4911,6 +4967,10 @@ document.querySelectorAll("[data-sleep-minutes]").forEach((button) => {
   });
 });
 $("fontInput").addEventListener("input", updateReaderFont);
+$("lineHeightInput").addEventListener("input", updateReaderLineHeight);
+$("lineHeightInput").addEventListener("change", event => {
+  window.localStorage.setItem("readerLineHeight", event.target.value);
+});
 $("saveTtsConfigBtn").addEventListener("click", () => saveTtsConfig());
 // This form isolates the API secret from unrelated search inputs. Save remains
 // an explicit button action; Enter must not navigate or submit the secret.
@@ -5070,6 +5130,7 @@ $("logoutBtn").addEventListener("click", async () => {
   window.location.href = "/login";
 });
 
+const readerPages = setupReaderPages();
 setupReaderViewport();
 restoreReaderSettings();
 initializeMediaSession();

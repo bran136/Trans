@@ -154,7 +154,7 @@ test('explicit progress recovery uses the server position instead of a stale she
   const state = { navigationRequest: 0, progressRequests: new Map(), books: [{ id: 'a', progress: { chapter: 1, sentence: 2 } }] };
   let position;
   const context = vm.createContext({ $, readerState: state, window: time,
-    flushPendingProgress() {}, stopListening() {}, setStatus() {}, renderProgressNotice() {},
+    readerNotes: { close() {} }, flushPendingProgress() {}, stopListening() {}, setStatus() {}, renderProgressNotice() {},
     prepareReadingOffsets() {}, renderBooks() {}, renderChapterSelect() {}, showReadingView() {},
     api: async () => ({ book: { id: 'a', progress_version: 12, progress: { chapter: 4, sentence: 7 } }, chapters: [] }),
     loadChapter: async (...args) => { position = args; },
@@ -464,4 +464,148 @@ test('MiMo balance timer respects remaining server TTL', () => {
   context.scheduleMimoBalanceRefresh(35);
   assert.equal(delay, 35000);
   assert.equal(context.readerState.mimoBalanceRefreshAt, 45000);
+});
+
+test('paged reading preserves the sentence when a spread narrows and keeps audio progress separate', async () => {
+  const get = dom();
+  const $ = id => {
+    const node = get(id);
+    if (!node.style) {
+      node.style = { setProperty() {} };
+      node.children = [];
+      node.listeners = {};
+      node.addEventListener = (name, fn) => { node.listeners[name] = fn; };
+      node.classList.toggle = (name, on) => on ? node.classList.add(name) : node.classList.remove(name);
+    }
+    return node;
+  };
+  const view = $('readingView'), viewport = $('bookContent'), flow = $('bookFlow');
+  view.closest = () => null;
+  const span = column => ({ getClientRects: () => [{ left: column * 500 }] });
+  const readerState = { currentBookId: 'a', displayedBookId: 'a', chapters: [{}], currentChapter: 0,
+    sentenceElements: [0, 1, 2, 3, 4].map(span) };
+  view.hidden = false;
+  viewport.clientWidth = 1000;
+  Object.assign(flow, { clientHeight: 600, lastElementChild: span(4), getBoundingClientRect: () => ({ left: 0 }) });
+  class Observer { observe() {} }
+  const context = vm.createContext({ $, readerState, localStorage: { getItem: () => 'pages' },
+    requestAnimationFrame: callback => { queueMicrotask(callback); return 1; },
+    document: { addEventListener() {} }, ResizeObserver: Observer, MutationObserver: Observer,
+    markUserScrollIntent() {}, matchMedia: () => ({ matches: true }), saveProgressSoon() {}, highlightSentence() {} });
+  const source = fs.readFileSync(path.join(__dirname, '../static/reader-pages.js'), 'utf8');
+  const pages = vm.runInContext(source + '\nsetupReaderPages()', context);
+  assert.equal($('pageNumber').textContent, '1–2 / 5 页');
+  $('nextPage').listeners.click();
+  assert.equal(readerState.progressSentence, 2);
+  assert.equal($('pageNumber').textContent, '3–4 / 5 页');
+  viewport.clientWidth = 500;
+  pages.open(readerState.progressSentence);
+  assert.equal($('pageNumber').textContent, '3 / 5 页');
+  readerState.reading = true;
+  $('nextPage').listeners.click();
+  assert.equal(readerState.progressSentence, 2);
+  pages.follow(readerState.sentenceElements[4], 'instant');
+  assert.equal($('pageNumber').textContent, '5 / 5 页');
+  assert.equal($('nextPage').disabled, true);
+  readerState.reading = false;
+  readerState.sentenceElements = [span(0), span(2)];
+  flow.children = [span(0), span(1), span(2)];
+  flow.lastElementChild = flow.children[2];
+  pages.open(0);
+  $('nextPage').listeners.click();
+  flow.listeners.load();
+  await settle();
+  assert.equal($('pageNumber').textContent, '2 / 3 页');
+  assert.equal(pages.atEnd(), false);
+  flow.lastElementChild = span(0);
+  pages.open(0);
+  assert.equal(pages.atEnd(), true);
+});
+
+test('switching modes and resizing text keep the first visible sentence at its scroll offset', () => {
+  const $ = dom(), viewport = $('bookContent'), view = $('readingView');
+  view.hidden = false;
+  view.classList.toggle = (name, on) => on ? view.classList.add(name) : view.classList.remove(name);
+  viewport.getBoundingClientRect = () => ({ top: 30 });
+  $('listenToolbar').getBoundingClientRect = () => ({ bottom: 0 });
+  let position = 2980;
+  const row = { dataset: { index: '0' }, getBoundingClientRect: () => ({
+    top: 30 + position - viewport.scrollTop, bottom: 70 + position - viewport.scrollTop,
+  }) };
+  const modes = ['pages', 'scroll'].map(mode => ({
+    dataset: { mode }, addEventListener(name, fn) { this.click = fn; },
+    getAttribute() { return this.pressed; }, setAttribute(name, value) { this.pressed = value; },
+  }));
+  $('readingMode').children = modes;
+  for (const id of ['bookFlow', 'bookContent', 'prevPage', 'nextPage']) $(id).addEventListener = () => {};
+  class Observer { observe() {} }
+  const context = vm.createContext({ $, readerState: { sentenceElements: [row] },
+    localStorage: { getItem() {}, setItem() {} }, document: { addEventListener() {} },
+    ResizeObserver: Observer, MutationObserver: Observer });
+  const source = fs.readFileSync(path.join(__dirname, '../static/reader-pages.js'), 'utf8');
+  const pages = vm.runInContext(source + '\nsetupReaderPages()', context);
+  viewport.scrollTop = 3000;
+  modes[0].click();
+  assert.equal(viewport.scrollTop, 0);
+  modes[1].click();
+  assert.equal(viewport.scrollTop, 3000);
+  pages.preservePosition(() => { position += 500; });
+  assert.equal(viewport.scrollTop, 3500);
+});
+
+test('book notes debounce edits, detect lost acknowledgements and release deleted drafts', async () => {
+  const get = dom(), timers = clock(), requests = [];
+  const $ = id => {
+    const node = get(id);
+    if (!node.listeners) {
+      node.listeners = {};
+      node.addEventListener = (name, fn) => { node.listeners[name] = fn; };
+      node.classList.toggle = node.blur = () => {};
+      node.querySelector = () => node;
+    }
+    return node;
+  };
+  const window = $('window');
+  const context = vm.createContext({ $, ...timers, AbortController, window, document: $('document'),
+    readerState: { currentBookId: 'book', displayedBookId: 'book' },
+    readerPages: { preservePosition: change => change() }, MutationObserver: class { observe() {} },
+    api: async (path, options) => {
+      if (!options.body) return { text: 'original', revision: 'v1' };
+      requests.push(JSON.parse(options.body));
+      return new Promise((_, reject) => options.signal.addEventListener('abort', () => reject(new Error())));
+    },
+  });
+  const notes = vm.runInContext(code('reader-tools.js', 'const readerNotes =', '// The desktop divider') + '\nreaderNotes', context);
+  $('bookNoteBtn').listeners.click();
+  await settle();
+  const field = $('bookNoteText');
+  function input(text) { field.value = text; field.listeners.input(); }
+  function fire() {
+    assert.equal(timers.timers.size, 1);
+    const [id, fn] = [...timers.timers][0];
+    timers.clearTimeout(id);
+    fn();
+  }
+  field.listeners.compositionstart();
+  input('草');
+  assert.equal(timers.timers.size, 0);
+  field.listeners.compositionend();
+  input('草稿');
+  assert.equal(requests.length, 0);
+  fire();
+  assert.equal(requests[0].text, '草稿');
+  input('original');
+  $('closeBookNote').listeners.click();
+  fire(); // The acknowledgement never arrived. The server may already have saved 草稿.
+  await settle();
+  $('bookNoteBtn').listeners.click();
+  assert.equal($('bookNoteStatus').textContent, '未保存');
+  assert.equal(field.value, 'original');
+  assert.equal($('bookNoteError').hidden, false);
+  input('继续编辑');
+  assert.equal(timers.timers.size, 1);
+  notes.discard('book');
+  assert.equal(timers.timers.size, 0);
+  assert.equal($('bookNotePanel').hidden, true);
+  window.listeners.beforeunload({ preventDefault: () => assert.fail('deleted draft retained') });
 });

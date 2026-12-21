@@ -447,14 +447,15 @@ a,
 
 .reading-view {
   display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  grid-template-rows: auto auto minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-rows: auto auto minmax(0, 1fr) auto auto;
   background: var(--paper);
 }
 
 .reader-toolbar {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-column: 1 / -1;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
   gap: 8px;
   padding: 9px 12px;
   border-bottom: 1px solid var(--line);
@@ -760,7 +761,7 @@ a,
   color: var(--ink);
   font-family: var(--reader-font-family, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif);
   font-size: var(--reader-font-size, 18px);
-  line-height: 1.95;
+  line-height: var(--reader-line-height, 1.95);
   -webkit-overflow-scrolling: touch;
 }
 
@@ -822,6 +823,10 @@ a,
 .reader-sentence.active {
   background: rgba(var(--accent-rgb), 0.2);
   box-shadow: 0 0 0 2px rgba(var(--accent-rgb), 0.16);
+}
+
+.theme-dark .reader-sentence.active {
+  background-color: rgba(var(--accent-rgb), 0.35);
 }
 
 .reader-dialog {
@@ -2111,14 +2116,12 @@ body > .action-confirm-overlay {
     gap: 2px;
     position: relative;
     z-index: 20;
-    margin-top: calc(0px - var(--reader-heading-offset, 0px));
     margin-bottom: 4px;
   }
 
   .reader-topbar > div {
     height: 36px;
     padding-right: 82px;
-    clip-path: inset(var(--reader-heading-offset, 0px) 0 0);
   }
 
   .reader-topbar h1 {
@@ -2167,7 +2170,6 @@ body > .action-confirm-overlay {
   .reader-toolbar {
     position: relative;
     z-index: 12;
-    grid-template-columns: auto minmax(0, 1fr) auto;
     gap: 6px;
     padding: 4px 8px;
     border-radius: 18px 18px 0 0;
@@ -2237,9 +2239,6 @@ body > .action-confirm-overlay {
 
   .book-content {
     grid-column: 1;
-    grid-row: 2 / 4;
-    padding: calc(18px + var(--reader-heading-offset, 0px) + var(--reader-listen-height, 0px)) 18px 46px;
-    scroll-padding-top: var(--reader-listen-height, 0px);
     overflow-x: hidden;
     overscroll-behavior-y: contain;
   }
@@ -2304,8 +2303,6 @@ body > .action-confirm-overlay {
 
   .reader-version {
     position: absolute;
-    translate: 0 calc(0px - var(--reader-heading-offset, 0px));
-    clip-path: inset(var(--reader-heading-offset, 0px) 0 0);
     top: max(10px, env(safe-area-inset-top));
     right: max(8px, env(safe-area-inset-right));
     bottom: auto;
@@ -2457,7 +2454,8 @@ body > .action-confirm-overlay {
   }
 }
 
-:where(.reader-body) .font-option {
+:where(.reader-body) .font-option,
+#readingMode button {
   background: var(--subtle);
   border-color: var(--line);
 }
@@ -2515,14 +2513,17 @@ body > .action-confirm-overlay {
   display: none;
 }
 
-/* The selected font keeps a persistent tinted fill as well as its checkmark. */
+/* Reading modes and fonts share the same selected palette in both themes. */
+.reader-body .font-option.active {
+  position: relative;
+  padding-inline: 26px;
+}
 
+#readingMode button[aria-pressed="true"],
 .reader-body .font-option.active,
 .reader-body .font-option.active:hover,
 .reader-body .font-option.active:focus,
 .reader-body .font-option.active:focus-visible {
-  position: relative;
-  padding-inline: 26px;
   background: rgba(var(--accent-rgb), .16);
   border-color: var(--accent);
   color: var(--accent-strong);
@@ -2825,21 +2826,21 @@ body > .action-confirm-overlay {
     gap: 6px;
   }
 
-  .reader-body #settingsDialog .font-size-setting {
-    grid-template-columns: auto minmax(0, 1fr);
+  .reader-body #settingsDialog .reading-slider {
+    grid-template-columns: 7em minmax(0, 1fr);
     align-items: center;
     gap: 12px;
     padding-bottom: 6px;
     border-bottom: 1px solid var(--line);
   }
 
-  .reader-body #settingsDialog #fontValue {
+  .reader-body #settingsDialog .reading-slider span span {
     margin-left: 6px;
     color: var(--ink);
     font-variant-numeric: tabular-nums;
   }
 
-  .reader-body #settingsDialog #fontInput {
+  .reader-body #settingsDialog .reading-slider input {
     min-width: 0;
     height: 28px;
     margin: 0;
@@ -2958,3 +2959,331 @@ body > .action-confirm-overlay {
 .theme-dark .book-content button.epub-reference { color: #ff9589; }
 #epubNoteDialog .dialog-panel { grid-template-rows: auto minmax(0, 1fr); overflow: hidden; }
 #epubNoteText { overflow: auto; overscroll-behavior: contain; white-space: pre-wrap; }
+
+/* Keep the chapter toolbar above both the reading area and the book's notebook. */
+.reading-view :is(.book-content, #pageNav) { grid-column: 1; }
+.reading-view .listen-toolbar { grid-column: 1 / -1; grid-row: 2; }
+#bookNoteBtn { gap: 6px; position: relative; }
+#bookNoteBtn.save-error::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--danger, #cd4646);
+}
+#readingMode { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+#bookNotePanel button { background: var(--paper); }
+#readingMode button, #bookNotePanel button {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  color: var(--ink);
+  padding: 5px 10px;
+  min-height: 32px;
+}
+#bookNoteBtn[aria-expanded="true"] {
+  background: rgba(var(--accent-rgb), .12);
+  border-color: rgba(var(--accent-rgb), .5);
+  color: var(--ink);
+}
+#bookNotePanel {
+  grid-column: 2;
+  grid-row: 3 / 5;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  position: relative;
+  width: clamp(260px, var(--note-width, clamp(300px, 27vw, 430px)), 50vw);
+  min-height: 0;
+  padding: 12px 12px 12px 17px;
+  border-left: 1px solid var(--line);
+  background: rgba(var(--surface-rgb), .48);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+#noteResize {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 16px;
+  display: grid;
+  place-items: center;
+  touch-action: none;
+  user-select: none;
+  cursor: col-resize;
+}
+#noteResize::before {
+  content: "";
+  width: 4px;
+  height: 42px;
+  border-radius: 8px;
+  background: var(--muted);
+  opacity: .45;
+}
+#noteResize:is(:hover, :focus-visible, :active)::before { background: var(--accent); opacity: 1; }
+.book-note-head { display: flex; align-items: center; gap: 6px; font-size: 14px; }
+#bookNoteStatus { color: var(--muted); font-size: 12px; font-weight: 400; }
+#bookNotePanel #closeBookNote {
+  display: grid;
+  place-items: center;
+  margin-left: auto;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+}
+#bookNotePanel #closeBookNote:hover { color: var(--ink); background: var(--subtle); }
+#bookNoteError { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--danger, #bc4343); }
+#resolveBookNote { flex: none; margin-left: auto; }
+#bookNotePanel button { font-size: 13px; }
+#bookNotePanel textarea {
+  display: block;
+  width: 100%;
+  padding: 8px 10px;
+  resize: none;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--paper);
+  color: var(--ink);
+  font: inherit;
+  font-size: 16px;
+  line-height: 1.65;
+  overscroll-behavior: contain;
+}
+#bookNoteText { flex: 1 0 78px; }
+#bookNotePanel textarea:focus { outline: 2px solid rgba(var(--accent-rgb), .46); }
+#noteConflict { color: var(--muted); font-size: 13px; }
+#remoteNote { margin: 5px 0; }
+@media (max-width: 960px) {
+  #closeBookNote svg { transform: rotate(90deg); }
+  #noteResize { inset: 0 0 auto; width: 100%; height: 16px; cursor: row-resize; }
+  #noteResize::before { width: 42px; height: 4px; }
+  #bookNotePanel {
+    grid-column: 1;
+    grid-row: 5;
+    width: 100%;
+    height: clamp(176px, var(--note-height, min(32dvh, 275px)), 56dvh);
+    max-height: max(104px, calc(100dvh - 258px));
+    padding: 15px 10px 6px;
+    gap: 5px;
+    border-left: 0;
+    border-top: 1px solid var(--line);
+  }
+}
+@media (max-width: 520px) {
+  #bookNoteBtn span { display: none; }
+  #bookNoteBtn { padding: 0 8px; }
+}
+
+#bookFlow { display: contents; }
+.paged .book-content {
+  grid-row: 3;
+  position: relative;
+  display: block;
+  overflow: clip;
+  padding: clamp(6px, 2.4dvh, 26px) 0 4px;
+  touch-action: pan-y pinch-zoom;
+  overscroll-behavior: contain;
+}
+.paged #bookFlow {
+  display: block;
+  height: 100%;
+  margin-inline: auto;
+  column-fill: auto;
+  column-count: var(--columns);
+  column-gap: var(--gap);
+  orphans: 1;
+  widows: 1;
+}
+.paged .book-content.spread::after {
+  position: absolute;
+  content: "";
+  inset: 3% auto 3% 50%;
+  width: 1px;
+  background: linear-gradient(transparent, var(--line) 8% 92%, transparent);
+  pointer-events: none;
+}
+.paged :is(.chapter-title, .epub-heading) { break-after: avoid; }
+.paged .reader-figure { break-inside: avoid; margin: 0; }
+.paged .reader-figure img { display: block; margin: 0 auto; max-height: var(--page-height); }
+.paged .book-content .epub-inline-image { max-height: max(32px, calc(var(--page-height) - 2em)); }
+#pageNav {
+  grid-row: 4;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  color: var(--muted);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+#pageNav button {
+  width: 44px;
+  height: 36px;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  padding: 0;
+  font: 24px/1 system-ui;
+}
+#pageNav button:disabled { opacity: .28; }
+#pageNumber { min-width: 92px; text-align: center; }
+
+/* On phones the page footer is the persistent navigation surface. */
+.mobile-reading .reader-version,
+.mobile-reading .reader-topbar,
+.mobile-reading:not(.page-menu-open) .reader-toolbar {
+  display: none;
+}
+.mobile-reading .reader-shell {
+  padding-top: max(4px, env(safe-area-inset-top));
+  padding-bottom: max(4px, env(safe-area-inset-bottom));
+}
+/* Safari paints the first and last 8px with the shared browser edge tint. */
+.iphone-safari .mobile-reading .reader-shell {
+  padding-top: max(8px, env(safe-area-inset-top));
+  padding-bottom: max(8px, env(safe-area-inset-bottom));
+}
+@media (orientation: landscape) {
+  .mobile-reading .reader-shell {
+    padding-inline: env(safe-area-inset-left) env(safe-area-inset-right);
+  }
+}
+/* Share the text row so opening the menu never repaginates the chapter. */
+.mobile-reading .reader-toolbar {
+  grid-row: 3;
+  grid-column: 1;
+  align-self: end;
+  position: relative;
+  z-index: 12;
+  min-height: 0;
+  max-height: 100%;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 7px;
+  padding: 9px 8px 7px;
+  border-top: 1px solid var(--line);
+  border-bottom: 0;
+  border-radius: 14px 14px 0 0;
+  background: var(--paper);
+  box-shadow: 0 -5px 18px rgba(var(--shadow-rgb), .08);
+}
+.mobile-reading.page-menu-open .reader-toolbar {
+  background: rgba(var(--surface-rgb), .4);
+}
+.mobile-reading.page-menu-open .reader-toolbar :is(button, a) {
+  background-color: rgba(var(--surface-rgb), .78);
+}
+.mobile-reading .reader-actions {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 4px;
+  height: auto;
+  padding: 0;
+  background: transparent;
+}
+.mobile-reading .reader-actions :is(a, button) {
+  min-width: 0;
+  min-height: 34px;
+  padding-inline: 0;
+  white-space: nowrap;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .mobile-reading.page-menu-open .reader-toolbar {
+    animation: reader-menu-rise .16s ease-out;
+  }
+}
+@keyframes reader-menu-rise {
+  from { opacity: 0; transform: translateY(14px); }
+}
+/* Keep progress warnings in their own row so opening the menu never repaginates the book. */
+.mobile-reading #readerProgressNotice {
+  grid-row: 1;
+  padding: 4px 8px;
+}
+.mobile-reading .reading-view:not(.paged) .book-content {
+  padding: 10px 16px 18px;
+}
+.mobile-reading .paged .book-content {
+  padding: 10px 0 2px;
+  touch-action: pinch-zoom;
+}
+.mobile-reading .chapter-title { margin-bottom: .75em; }
+.mobile-reading #pageNav {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 36px auto 36px minmax(0, 1fr);
+  gap: 0;
+  padding: 0 6px;
+  border-top: 1px solid var(--line);
+  font-size: 12px;
+}
+.mobile-reading #pageNumber { min-width: 74px; }
+.mobile-reading #pageNav button { width: 100%; }
+.mobile-reading #pageNav :is(#pageMenu, #bookNoteBtn) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: auto;
+  min-width: 40px;
+  padding-inline: 6px;
+  border-radius: 8px;
+  gap: 4px;
+  font-family: inherit;
+  font-size: 13px;
+}
+.mobile-reading #pageMenu { justify-self: start; }
+.mobile-reading #bookNoteBtn { justify-self: end; }
+.mobile-reading #pageNav button[aria-expanded="true"] {
+  background: var(--selected);
+  color: var(--accent-strong);
+}
+.mobile-reading #bookNoteBtn span { display: inline; }
+@media (max-width: 359px) {
+  .mobile-reading #bookNoteBtn span { display: none; }
+}
+
+
+/* Scrolling uses the same footer, with chapter navigation in place of page numbers. */
+.mobile-reading .reading-view:not(.paged) #pageNav {
+  grid-template-columns: auto 32px minmax(0, 1fr) 32px auto;
+  column-gap: 4px;
+  padding: 2px 3px;
+}
+.reading-view:not(.paged) #pageNav :is(#prevPage, #pageNumber, #nextPage) { display: none; }
+.mobile-reading #pageNav :is(#prevChapterBtn, #chapterSelectBtn, #nextChapterBtn) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 32px;
+  padding: 0;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  background: var(--control);
+  font: inherit;
+  white-space: nowrap;
+}
+.mobile-reading #pageNav :is(#prevChapterBtn, #nextChapterBtn) span { display: none; }
+.mobile-reading #pageNav :is(#prevChapterBtn, #nextChapterBtn)::before {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-top: 2px solid currentColor;
+  border-left: 2px solid currentColor;
+  transform: translateX(2px) rotate(-45deg);
+}
+.mobile-reading #pageNav #nextChapterBtn::before {
+  transform: translateX(-2px) rotate(135deg);
+}
+.mobile-reading #pageNav #chapterSelectBtn {
+  padding-inline: 7px;
+}
+.mobile-reading #chapterSelectLabel {
+  flex: 0 1 auto;
+  text-align: center;
+}

@@ -74,6 +74,38 @@ class ReadingBackupTests(unittest.TestCase):
         self.assertEqual(self.b.reader_search.revision(directory), restored["content_revision"])
         self.assertEqual((directory / ".text-edit.lock").stat().st_ino, before_inode)
 
+    def test_note_is_per_book_and_restore_checks_concurrent_edits(self):
+        self.b.app.testing = True
+        self.enterContext(patch.object(self.b, "require_auth", return_value=True))
+        client = self.b.app.test_client()
+        with client.session_transaction() as session:
+            session["csrf_token"] = "x" * 32
+        client.environ_base["HTTP_X_CSRF_TOKEN"] = "x" * 32
+        url = f"/api/books/{self.book['id']}/note"
+        old = self.archive()
+        self.assertEqual(client.get(url).json, {"text": "", "revision": ""})
+        self.assertEqual(client.put(url, json={"text": "x" * 20001, "revision": ""}).status_code, 400)
+        note = client.put(url, json={"text": "读后感\n第二行", "revision": ""}).json
+        self.assertEqual(client.put(url, json={"text": "旧页面", "revision": ""}).status_code, 409)
+        other = {**self.book, "id": "2" * 32}
+        self.b.write_book_record(other)
+        self.assertEqual(client.get(f"/api/books/{other['id']}/note").json["text"], "")
+        with self.assertRaisesRegex(ValueError, "变化"):
+            self.service.restore(old, self.book["id"], old["books"][0]["token"], True)
+        self.service.compare(old)
+        self.service.restore(old, self.book["id"], old["books"][0]["token"], True, ["reading"])
+        self.assertEqual(client.get(url).json, note)
+        job = self.archive()
+        changed = client.put(url, json={**note, "text": "新内容"}).json
+        self.service.compare(job)
+        self.service.restore(job, self.book["id"], job["books"][0]["token"], True, ["source"])
+        self.assertEqual(client.get(url).json, changed)
+        self.service.compare(job)
+        self.service.restore(job, self.book["id"], job["books"][0]["token"], True, ["reading"])
+        restored = client.get(url).json
+        self.assertEqual(restored["text"], "读后感\n第二行")
+        self.assertNotIn(restored["revision"], {note["revision"], changed["revision"]})
+
     def add_audio(self):
         self.b.ensure_private_directory(self.b.TTS_CACHE_DIR)
         row = {"book_id": self.book["id"], "chapter_index": 0, "chapter_hash": "a"*64,

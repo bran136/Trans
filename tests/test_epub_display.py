@@ -131,8 +131,22 @@ class EpubDisplayTests(unittest.TestCase):
         audio = self.b.tts_cache_path(sentence["cache_key"], "m4a")
         audio.write_bytes(b"test-audio")
         self.b.save_tts_offline_ref(stored["id"], chapter, sentence, profile, "m4a", size_bytes=10)
+        identity = stored["id"]
+        directory = self.source.parent
+        counts = self.b.ensure_tts_sentence_counts(stored, settings, notify_statistics=False)[1]
+        chapter_cache = self.b.book_chapter_cache_path(identity, 0)
+        sentence_index = self.b.book_tts_sentence_index_path(identity)
+        tracked = [self.source, self.b.book_record_path(identity), self.b.READER_INDEX_FILE, chapter_cache, sentence_index]
+        before = [(path.stat().st_ino, path.stat().st_mtime_ns) for path in tracked]
+        with self.client.session_transaction() as session:
+            session["csrf_token"] = "x" * 32
+        url = f"/api/books/{identity}/note"
+        saved = self.client.put(url, json={"text": "私人随手记", "revision": ""}, headers={"X-CSRF-Token": "x" * 32})
+        self.assertEqual(saved.status_code, 200)
+        self.assertEqual(before, [(path.stat().st_ino, path.stat().st_mtime_ns) for path in tracked])
         job = service.new("selected")
         service.export(job, {self.book["id"]: ["source", "reading", "audio"]})
+        (directory / "note.json").unlink()
         audio.unlink()
         service.preview(job)
         self.assertEqual(service.public(job)["contents"][0]["format"], "epub")
@@ -140,10 +154,23 @@ class EpubDisplayTests(unittest.TestCase):
         self.enterContext(patch.object(self.b, "invalidate_tts_cache_stats"))
         service.restore(job, self.book["id"], job["books"][0]["token"], True)
         restored = self.b.read_book_record(self.book["id"])
+        self.assertEqual(self.client.get(url).json["text"], "私人随手记")
+        self.assertEqual(self.b.load_book_index_or_rebuild()[0]["content_revision"], restored["content_revision"])
+        self.assertFalse(chapter_cache.exists())
+        self.assertFalse(sentence_index.exists())
+        self.assertEqual(self.b.ensure_tts_sentence_counts(restored, settings, notify_statistics=False)[1], counts)
+        self.assertTrue(sentence_index.exists())
+        with patch.object(self.b.reader_search.threading.Thread, "start", lambda thread: thread.run()):
+            self.b.reader_search.start_index(directory, self.b.READER_DIR, lambda: self.b.read_book_record(identity),
+                                             self.b.search_chapter_paragraphs, self.b.app.logger)
+        self.assertTrue(self.b.reader_search.ready(directory))
+        self.assertTrue(self.b.reader_search.search(directory, "正文")["results"])
+        self.assertFalse(self.b.reader_search.search(directory, "私人随手记")["results"])
         with self.b.app.test_request_context():
             chapter = self.b.tts_offline_chapter_data(restored, 0, settings)
         self.assertEqual(self.b.valid_tts_offline_sentence_indexes(restored["id"], chapter, profile), {sentence["index"]})
         self.assertNotEqual(restored["content_revision"], self.book["content_revision"])
         result = self.client.get(f'/api/books/{self.book["id"]}/chapters/0').json["chapter"]
         self.assertEqual(result["notes"], ["① 解释。"])
+        self.assertTrue(chapter_cache.exists())
         self.assertNotIn("tts_text", self.b.book_record_path(self.book["id"]).read_text())

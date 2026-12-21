@@ -159,6 +159,7 @@ BUILD_VERSION_FILES = (
     BASE_DIR / "static" / "theme.js",
     BASE_DIR / "templates" / "_theme_toggle.html",
     BASE_DIR / "static" / "reader.js",
+    BASE_DIR / "static" / "reader-pages.js",
     BASE_DIR / "static" / "reader-stream.js",
     BASE_DIR / "static" / "reader-audio.js",
     BASE_DIR / "static" / "reader-tools.js",
@@ -3547,6 +3548,8 @@ def reject_cross_site_writes():
         return None
     if request.path.startswith(("/api/passkeys/", "/api/security/passkeys")):
         request.max_content_length = 64 * 1024
+    if request.endpoint == "api_book_note":
+        request.max_content_length = 128 * 1024
     if request.endpoint == "api_book_text" and request.method == "PUT":
         request.max_content_length = MAX_TXT_DELTA_BYTES if request.mimetype == TXT_DELTA_MIMETYPE else MAX_TXT_EDIT_REQUEST_BYTES
         if request.content_length is not None and request.content_length > request.max_content_length:
@@ -8989,6 +8992,47 @@ def api_txt_chapter_split(book_id, chapter_index):
         return jsonify({"error": str(exc)}), 404
     except Exception as exc:
         return jsonify({"error": str(exc)}), 400
+
+
+def validate_book_note(note):
+    if (not isinstance(note, dict) or set(note) != {"text", "revision"}
+            or not isinstance(note["text"], str) or len(note["text"].encode("utf-16-le")) > 40000
+            or not isinstance(note["revision"], str) or not re.fullmatch(r"[a-f0-9]{32}", note["revision"])):
+        raise ValueError("随手记格式无效或超过 20000 字")
+
+
+@app.route("/api/books/<book_id>/note", methods=["GET", "PUT"])
+@serialize_book_write
+def api_book_note(book_id):
+    if not require_auth():
+        return jsonify({"error": "unauthorized"}), 401
+    try:
+        # Restore swaps the book directory under this lock. A GET must not
+        # mistake the interval between renames for a book without a note.
+        with READER_IO_LOCK:
+            read_book_summary(book_id)
+            path = book_dir(book_id) / "note.json"
+            try:
+                note = json.loads(path.read_text(encoding="utf-8"))
+                validate_book_note(note)
+            except FileNotFoundError:
+                note = {"text": "", "revision": ""}
+        if request.method == "PUT":
+            data = request_json_object()
+            if data.get("revision") != note["revision"]:
+                return jsonify({"error": "其他设备已修改随手记", "note": note}), 409
+            updated = {"text": data.get("text"), "revision": uuid.uuid4().hex}
+            validate_book_note(updated)
+            if note["text"] != updated["text"]:
+                write_json_atomic(path, updated)
+                note = updated
+        return jsonify(note)
+    except FileNotFoundError:
+        return jsonify({"error": "书籍不存在"}), 404
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    except OSError:
+        return jsonify({"error": "随手记读写失败，请稍后重试"}), 500
 
 
 @app.route("/api/books/<book_id>/bookmarks", methods=["GET", "POST", "DELETE"])

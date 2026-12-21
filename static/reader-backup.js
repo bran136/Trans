@@ -3,7 +3,7 @@
   'use strict';
   const $ = id => document.getElementById(id), root = '/api/reader/backups';
   const csrf = document.querySelector('meta[name="csrf-token"]').content;
-  const labels = { source: '原始书籍', reading: '目录、进度与书签', txt_backup: 'TXT 原文备份', audio: '服务器固定音频' };
+  const labels = { source: '原始书籍', reading: '目录、进度、书签与随手记', txt_backup: 'TXT 原文备份', audio: '服务器固定音频' };
   const toolNames = { translation: '在线翻译', pdf: 'PDF 翻译', tts: '听书' }, toolLabels = { settings: '工具配置', credentials: '服务凭据' };
   let busy = false, preview = null, estimateTimer = 0, estimateGeneration = 0;
   let unlockedId = '', unlockedPassword = ''; // Memory only; never localStorage or task metadata.
