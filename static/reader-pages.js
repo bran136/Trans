@@ -208,28 +208,53 @@ function setupReaderPages() {
   flow.addEventListener("focusin", event => follow(event.target, "instant"));
   $("prevPage").addEventListener("click", () => turn(-1));
   $("nextPage").addEventListener("click", () => turn(1));
+
+  // A selection left in the notes editor must not consume the next page gesture.
+  function textSelection() {
+    const selection = getSelection();
+    if (selection && !selection.isCollapsed &&
+        (viewport.contains(selection.anchorNode) || viewport.contains(selection.focusNode))) return selection;
+    return null;
+  }
   document.addEventListener("keydown", event => {
-    if (!active() || readerState.actionConfirmResolve || event.defaultPrevented || event.altKey || event.metaKey || event.ctrlKey
+    if (!active() || readerState.actionConfirmResolve || event.defaultPrevented || event.shiftKey || event.altKey || event.metaKey || event.ctrlKey
         || document.querySelector("dialog[open]") || event.target.closest("input,select,textarea,[contenteditable],#bookNotePanel")) return;
     const direction = { ArrowLeft: -1, PageUp: -1, ArrowRight: 1, PageDown: 1 }[event.key];
-    if (direction) {
+    if (direction && !textSelection()) {
       event.preventDefault();
       turn(direction);
     }
   });
 
+  // Give native text selection priority over turning the page, including
+  // WebKit's delay between a long press and the first selectionchange.
+  function cancelSwipe() {
+    if (!gesture) return;
+    if (viewport.hasPointerCapture(gesture.id)) viewport.releasePointerCapture(gesture.id);
+    if (gesture.dx) slide(0, true);
+    gesture = null;
+    suppressClick = true;
+  }
+  document.addEventListener("selectionchange", () => {
+    if (gesture && textSelection()) cancelSwipe();
+  });
   viewport.addEventListener("pointerdown", event => {
     suppressClick = false;
-    if (!event.isPrimary && gesture) {
-      gesture = null;
-      slide(0, true);
-    }
+    if (!event.isPrimary && gesture) cancelSwipe();
     if (!active() || pending || event.pointerType === "mouse" || !event.isPrimary) return;
-    gesture = { id: event.pointerId, x: event.clientX, y: event.clientY, dx: 0 };
+    if (textSelection()) {
+      suppressClick = true;
+      return;
+    }
+    gesture = { id: event.pointerId, x: event.clientX, y: event.clientY, dx: 0,
+      started: event.timeStamp, text: !!event.target.closest(".reader-sentence") };
   });
   viewport.addEventListener("pointermove", event => {
     if (!gesture || gesture.id !== event.pointerId) return;
-    if (!gesture.dx && !getSelection()?.isCollapsed) { gesture = null; return; }
+    if (textSelection() || (!gesture.dx && gesture.text && event.timeStamp - gesture.started >= 350)) {
+      cancelSwipe();
+      return;
+    }
     const dx = event.clientX - gesture.x;
     const dy = Math.abs(event.clientY - gesture.y);
     if (!gesture.dx && dy >= 9 && dy > Math.abs(dx)) {
@@ -246,6 +271,7 @@ function setupReaderPages() {
   });
   function finish(event) {
     if (!gesture || gesture.id !== event.pointerId) return;
+    if (textSelection()) return cancelSwipe();
     const dx = gesture.dx;
     gesture = null;
     if (event.type === "pointerup" && Math.abs(dx) >= Math.min(65, stride * .13)) turn(dx > 0 ? -1 : 1);
@@ -255,14 +281,14 @@ function setupReaderPages() {
   viewport.addEventListener("pointercancel", finish);
   viewport.addEventListener("click", event => {
     if (!active() || !event.detail) return;
-    if (!suppressClick && (event.target.closest("button,a,img") || !getSelection()?.isCollapsed)) return;
+    if (!suppressClick && (event.target.closest("button,a,img,.reader-line") || textSelection())) return;
     const x = (event.clientX - viewport.getBoundingClientRect().left) / viewport.clientWidth;
     if (!suppressClick && x > .15 && x < .85) return;
     event.preventDefault();
     event.stopPropagation();
     if (!suppressClick) turn(x < .5 ? -1 : 1);
   }, true);
-  return { enabled, atEnd, open, follow, preservePosition, last: () => land(Infinity, false) };
+  return { enabled, atEnd, open, follow, preservePosition, textSelection, last: () => land(Infinity, false) };
 }
 
 // All typography sliders reflow around the same reading position. Range inputs

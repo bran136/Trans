@@ -12,6 +12,9 @@ from unittest.mock import patch
 
 
 PROJECT_MODULES = (
+    "account_api", "app_files", "reader_api", "reader_audio", "reader_epub_parser", "reader_offline",
+    "reader_store", "reader_synthesis", "reader_text", "reader_tts_api", "reader_tts_cache",
+    "reader_tts_stats", "reader_tts_store",
     "reader_search", "reader_pdf", "reader_epub", "reader_backup", "reader_health",
     "reader_records", "reader_annotations", "backup_crypto", "backup_settings", "pdf_translation",
 )

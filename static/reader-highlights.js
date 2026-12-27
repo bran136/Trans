@@ -1,8 +1,12 @@
 /* Passage offsets refer to original sentence text, never pagination or HTML. */
 const readerHighlights = (() => {
-  const flow = $('bookFlow'), action = $('underlineSelection'), dialog = $('chapterSelectDialog');
+  const flow = $('bookFlow'), action = $('highlightActions'), dialog = $('chapterSelectDialog');
+  const editor = setupHighlightEditor(save);
+  const removals = $('removeHighlights'), view = $('bookContent');
+  const painted = new WeakMap();
   const status = $('bookSearchStatus'), results = $('bookSearchResults');
-  let id, revision, session, items = [], loading, busy = false, pending, feedbackTimer;
+  let id, revision, session, items = [], loading, busy = false, feedbackTimer;
+  let pending, frame, pressing = false, releaseTimer;
   const visible = () => dialog.open && $('highlightsTab').getAttribute('aria-pressed') === 'true';
   const active = () => id && id === readerState.currentBookId && id === readerState.displayedBookId;
   const here = item => item.content_revision === revision && item.chapter === readerState.currentChapter;
@@ -18,7 +22,7 @@ const readerHighlights = (() => {
     const selection = getSelection();
     if (!selection?.rangeCount || selection.isCollapsed || !active() || $('readingView').hidden) return;
     const range = selection.getRangeAt(0);
-    if (!flow.contains(range.commonAncestorContainer)) return;
+    if (!view.contains(range.commonAncestorContainer)) return;
     const spans = readerState.sentenceElements;
     // Include selections that begin/end between spans or inside EPUB style runs.
     const parts = [];
@@ -51,6 +55,7 @@ const readerHighlights = (() => {
   // Split only intersecting text nodes. Existing inline markup, note buttons,
   // sentence IDs and listeners remain intact, even for overlapping passages.
   function paint() {
+    if (!removals.hidden) hideActions();
     flow.querySelectorAll('u.reader-line').forEach(line => line.replaceWith(...line.childNodes));
     const bySentence = new Map();
     for (const item of items.filter(here)) {
@@ -62,7 +67,11 @@ const readerHighlights = (() => {
       if (parts.join('') !== item.quote) continue;
       for (let i = item.sentence; i <= item.last; i++) {
         if (!bySentence.has(i)) bySentence.set(i, []);
-        bySentence.get(i).push([i === item.sentence ? item.start : 0, i === item.last ? item.end : spans[i].textContent.length]);
+        bySentence.get(i).push({
+          from: i === item.sentence ? item.start : 0,
+          to: i === item.last ? item.end : spans[i].textContent.length,
+          item,
+        });
       }
     }
     for (const [i, ranges] of bySentence) {
@@ -74,17 +83,19 @@ const readerHighlights = (() => {
       let base = 0;
       for (const leaf of leaves) {
         const cuts = new Set([0, leaf.length]);
-        for (const pair of ranges) for (const pos of pair) if (pos > base && pos < base + leaf.length) cuts.add(pos - base);
+        for (const { from, to } of ranges) for (const pos of [from, to]) if (pos > base && pos < base + leaf.length) cuts.add(pos - base);
         const fragment = document.createDocumentFragment();
         let start = 0;
         for (const end of [...cuts].sort((a, b) => a - b)) {
           if (!end) continue;
           const text = leaf.data.slice(start, end);
-          if (ranges.some(([a, b]) => a <= base + start && b > base + start)) {
+          const matches = ranges.filter(({ from, to }) => from <= base + start && to > base + start);
+          if (matches.length) {
             const line = document.createElement('u');
             line.className = 'reader-line';
             line.dataset.start = base + start;
             line.textContent = text;
+            painted.set(line, matches.map(range => range.item));
             fragment.append(line);
           } else fragment.append(text);
           start = end;
@@ -110,6 +121,7 @@ const readerHighlights = (() => {
       if (items.length !== previous.length || items.some((item, i) => previous[i]?.id !== item.id)) paint();
       if (visible()) list();
       if (method === 'POST') feedback('已划线', 'success');
+      if (method === 'DELETE' && !visible()) feedback('已取消划线', 'success');
     } catch (error) {
       if (token !== loading || !active()) return;
       if (visible()) status.textContent = error.message;
@@ -119,8 +131,7 @@ const readerHighlights = (() => {
     }
   }
   function chapter() {
-    action.hidden = true;
-    pending = null;
+    dismiss();
     if (session !== readerState.progressSession || id !== readerState.currentBookId || revision !== (readerState.currentBook?.content_revision || '')) {
       session = readerState.progressSession;
       id = readerState.currentBookId;
@@ -170,49 +181,133 @@ const readerHighlights = (() => {
       results.append(row);
     }
   }
-  // Float beside visible text, without occupying the footer or changing page flow.
-  function placeAction() {
-    const selection = getSelection();
-    if (!pending || !active() || !selection?.rangeCount || selection.isCollapsed) {
-      action.hidden = true;
-      return;
-    }
-    const view = $('bookContent').getBoundingClientRect();
-    const rects = [...selection.getRangeAt(0).getClientRects()].filter(rect =>
-      rect.width && rect.bottom > view.top && rect.top < view.bottom &&
-      rect.right > view.left && rect.left < view.right);
-    action.hidden = !rects.length;
-    if (action.hidden) return;
-    const first = rects[0], last = rects[rects.length - 1];
-    const gap = matchMedia('(pointer: coarse)').matches ? 24 : 10;
-    const below = last.bottom + gap + action.offsetHeight < view.bottom;
-    const anchor = below ? last : first;
-    const top = below ? last.bottom + gap : first.top - action.offsetHeight - gap;
-    const left = (anchor.left + anchor.right - action.offsetWidth) / 2;
-    action.style.top = Math.max(view.top + 4, Math.min(top, view.bottom - action.offsetHeight - 4)) + 'px';
-    action.style.left = Math.max(view.left + 4, Math.min(left, view.right - action.offsetWidth - 4)) + 'px';
-  }
-  let frame;
-  function reposition() {
-    if (frame || !pending) return;
-    frame = requestAnimationFrame(() => { frame = 0; placeAction(); });
-  }
-  document.addEventListener('selectionchange', () => {
-    pending = selected();
-    if (!pending) action.hidden = true;
-    else reposition();
-  });
-  $('bookContent').addEventListener('scroll', reposition, { passive: true });
-  flow.addEventListener('transitionend', reposition);
-  window.addEventListener('resize', reposition);
-  action.addEventListener('pointerdown', event => event.preventDefault());
-  action.onclick = () => {
-    if (!pending || busy || !active() || pending.chapter !== readerState.currentChapter) return;
-    const passage = pending;
-    getSelection().removeAllRanges();
+
+  function hideActions() {
+    clearTimeout(releaseTimer);
+    pressing = false;
+    pending = null;
     action.hidden = true;
+    removals.hidden = true;
+    removals.replaceChildren();
+  }
+  function dismiss() {
+    hideActions();
+    editor.close();
+  }
+  function save(passage) {
+    if (!active() || busy || passage.chapter !== readerState.currentChapter) return;
     if (Array.from(passage.quote).length > 2000) return feedback('每条划线最多 2000 字', 'error');
     request('POST', passage);
-  };
-  return { chapter, list, refresh: () => request() };
+  }
+
+  // Use the actual line fragment, not the bounding box of a multi-line range.
+  function place(first, last, belowGap, aboveGap = belowGap) {
+    const box = view.getBoundingClientRect();
+    action.hidden = false;
+    action.style.maxWidth = Math.max(0, box.width - 8) + 'px';
+    const below = last.bottom + belowGap + action.offsetHeight < box.bottom;
+    const anchor = below ? last : first;
+    const top = below ? last.bottom + belowGap : first.top - action.offsetHeight - aboveGap;
+    const left = (anchor.left + anchor.right - action.offsetWidth) / 2;
+    action.style.top = Math.max(box.top + 4, Math.min(top, box.bottom - action.offsetHeight - 4)) + 'px';
+    action.style.left = Math.max(box.left + 4, Math.min(left, box.right - action.offsetWidth - 4)) + 'px';
+  }
+  function offerRemoval(event) {
+    const line = event.target.closest('u.reader-line');
+    const matches = painted.get(line);
+    if (!matches || !active()) return false;
+    if (busy) return true; // A second tap during a save must not move reading progress.
+    hideActions();
+    removals.hidden = false;
+    for (const item of matches) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = '取消划线';
+      if (matches.length > 1) {
+        const quote = document.createElement('span');
+        quote.textContent = item.quote;
+        button.append(quote);
+      }
+      button.onclick = () => {
+        // Cancelling a highlight ends the tap sequence that opened this menu.
+        readerState.lastSentenceTapIndex = -1;
+        hideActions();
+        if (here(item)) request('DELETE', { id: item.id });
+      };
+      removals.append(button);
+    }
+    const rect = [...line.getClientRects()].find(r => r.top <= event.clientY && r.bottom >= event.clientY);
+    const anchor = rect || line.getBoundingClientRect();
+    place(anchor, anchor, 9);
+    return true;
+  }
+  document.addEventListener('pointerdown', event => {
+    if (!removals.hidden && !action.contains(event.target)) hideActions();
+  }, true);
+  document.addEventListener('keydown', event => {
+    if (!removals.hidden && ['Escape', 'PageUp', 'PageDown', 'ArrowLeft', 'ArrowRight'].includes(event.key)) hideActions();
+  });
+
+  function updateSelection() {
+    frame = 0;
+    if (pressing || $('highlightRangeDialog').open) return;
+    const passage = selected();
+    if (!passage) {
+      if (pending) hideActions();
+      return;
+    }
+    if (!removals.hidden) hideActions();
+    pending = passage;
+    const box = view.getBoundingClientRect();
+    const rects = [...getSelection().getRangeAt(0).getClientRects()].filter(rect =>
+      rect.width && rect.bottom > box.top && rect.top < box.bottom &&
+      rect.right > box.left && rect.left < box.right);
+    action.hidden = !rects.length;
+    if (action.hidden) return;
+    // Leave extra space above a touch selection for the system edit menu.
+    const touch = matchMedia('(pointer: coarse)').matches;
+    place(rects[0], rects[rects.length - 1], touch ? 32 : 10, touch ? 72 : 10);
+  }
+  function schedule() {
+    if (!frame) frame = requestAnimationFrame(updateSelection);
+  }
+  function reposition() {
+    if (!removals.hidden) hideActions();
+    if (pending) schedule();
+  }
+  document.addEventListener('selectionchange', schedule);
+  view.addEventListener('scroll', reposition, { passive: true });
+  flow.addEventListener('transitionstart', reposition);
+  flow.addEventListener('transitionend', reposition);
+  window.addEventListener('resize', reposition);
+
+  // WebKit may collapse the selection between touching the toolbar and click.
+  // Read the latest handle positions before focus changes.
+  action.addEventListener('pointerdown', event => {
+    if (!removals.hidden) return;
+    event.preventDefault();
+    clearTimeout(releaseTimer);
+    pending = selected() || pending;
+    pressing = true;
+  });
+  function release() {
+    pressing = false;
+    schedule();
+  }
+  document.addEventListener('pointercancel', () => { if (pressing) release(); });
+  document.addEventListener('pointerup', () => {
+    // Dragging away from the button may end without a click.
+    if (pressing) releaseTimer = setTimeout(release, 350);
+  });
+  function apply(adjust) {
+    const passage = pending;
+    if (!passage || busy || !active() || passage.chapter !== readerState.currentChapter) return;
+    hideActions();
+    getSelection().removeAllRanges();
+    if (adjust) editor.open(passage);
+    else save(passage);
+  }
+  $('adjustSelection').onclick = () => apply(true);
+  $('underlineSelection').onclick = () => apply(false);
+  return { chapter, list, dismiss, offerRemoval, refresh: () => request() };
 })();

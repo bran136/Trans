@@ -11,7 +11,7 @@
     <script src="{{ asset_url('theme.js') }}"></script>
     <link rel="stylesheet" href="{{ asset_url('theme.css') }}">
     <link rel="stylesheet" href="{{ asset_url('ui.css') }}">
-    <link rel="stylesheet" href="{{ asset_url('reader.css') }}">
+    {% include '_reader_styles.html' %}
     <link rel="stylesheet" href="{{ asset_url('reader-tools.css') }}">
     <link rel="stylesheet" href="{{ asset_url('reader-extras.css') }}">
     <link rel="stylesheet" href="{{ asset_url('select-menu.css') }}">
@@ -188,12 +188,38 @@
       </section>
     </div>
 
-    <button id="underlineSelection" type="button" hidden>
-      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-        <path d="m4 16 1-4L15 2a2 2 0 0 1 3 0l1 1a2 2 0 0 1 0 3L9 16l-5 1Z M13 4l4 4"/>
-        <path d="M3 21h18" stroke-width="2.5"/>
-      </svg>划线
-    </button>
+    <div id="highlightActions" role="group" aria-label="正文划线" hidden>
+      <button id="adjustSelection" type="button">微调</button>
+      <button id="underlineSelection" type="button">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="m4 16 1-4L15 2a2 2 0 0 1 3 0l1 1a2 2 0 0 1 0 3L9 16l-5 1Z M13 4l4 4"/>
+          <path d="M3 21h18" stroke-width="2.5"/>
+        </svg>划线
+      </button>
+      <div id="removeHighlights" hidden></div>
+    </div>
+    <dialog id="highlightRangeDialog" class="reader-dialog" aria-labelledby="highlightRangeTitle">
+      <div class="dialog-panel" tabindex="-1" autofocus>
+        <div class="dialog-head">
+          <h2 id="highlightRangeTitle">微调划线</h2>
+          <div class="dialog-actions">
+            <button type="button" id="cancelHighlight">取消</button>
+            <button type="button" id="confirmHighlight" class="dialog-confirm-btn">划线</button>
+          </div>
+        </div>
+        <div id="highlightPreview"><span></span><mark></mark><span></span></div>
+        <div class="highlight-edges">
+          {% for edge, label in [('start', '起点'), ('end', '终点')] %}
+          <div>
+            <button type="button" data-edge="{{ edge }}" data-step="-1" aria-label="{{ label }}前移一字">‹</button>
+            {{ label }}
+            <button type="button" data-edge="{{ edge }}" data-step="1" aria-label="{{ label }}后移一字">›</button>
+          </div>
+          {% endfor %}
+        </div>
+        <div id="highlightLimit" role="status" hidden>每条划线最多 2000 字</div>
+      </div>
+    </dialog>
     <div id="highlightMessage" role="status" data-feedback-box hidden></div>
     <dialog id="pictureDialog" class="reader-dialog" aria-label="查看插图">
       <div class="dialog-panel" tabindex="-1" autofocus>
@@ -496,9 +522,19 @@
     <script src="{{ asset_url('reader-audio.js') }}"></script>
     <script src="{{ asset_url('reader-stream.js') }}"></script>
     <script src="{{ asset_url('reader-pages.js') }}"></script>
+    <script src="{{ asset_url('reader-local-audio.js') }}"></script>
+    <script src="{{ asset_url('reader-shelf.js') }}"></script>
+    <script src="{{ asset_url('reader-statistics.js') }}"></script>
+    <script src="{{ asset_url('reader-toc.js') }}"></script>
+    <script src="{{ asset_url('reader-chapter.js') }}"></script>
+    <script src="{{ asset_url('reader-playback.js') }}"></script>
+    <script src="{{ asset_url('reader-fonts.js') }}"></script>
+    <script src="{{ asset_url('reader-offline.js') }}"></script>
+    <script src="{{ asset_url('reader-voices.js') }}"></script>
     <script src="{{ asset_url('reader.js') }}"></script>
     <script src="{{ asset_url('reader-note.js') }}"></script>
     <script src="{{ asset_url('reader-library.js') }}"></script>
+    <script src="{{ asset_url('reader-selection.js') }}"></script>
     <script src="{{ asset_url('reader-highlights.js') }}"></script>
     <script src="{{ asset_url('reader-pictures.js') }}"></script>
     <script src="{{ asset_url('reader-health.js') }}"></script>

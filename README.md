@@ -397,7 +397,7 @@ DeepSeek (¥xx.xx · 02:31)
 - 随手记可直接编辑排版后的文字，编辑时显示相应的 Markdown 标记。支持一至三级标题、粗体、斜体、删除线、行内代码、引用、`==高亮==`、独占一行的分割线 `---`、HTTP(S) 网址与 `[标题](网址)`。编辑框未聚焦时点链接即可打开，编辑中可按住 Ctrl 或 Command 点击。图片语法保留为文字，不执行 HTML。随手记按纯文本保存，编辑器加载失败时仍可输入。
 - 列表以 `- `、`+ `、`* ` 或 `1. ` 开头，标记后需留空格。任务列表用 `- [ ] 待办` 或 `- [x] 已完成`，点击复选框即可切换。按回车续写列表，在空列表项按回车退出。
 - 多设备保存时校验进度版本，同一页面的延迟请求不会覆盖较新的位置。其他页面已更新进度时会停止旧页面的同步，可点击提示旁的按钮跳转到最新进度；提示本身不中断阅读或听书。
-- 选中正文后点击“划线”，在章节弹窗的“划线”中可搜索本书摘录、跳回原句或删除。每本书最多 1,000 条，每条最多 2,000 字。正文版本变化后保留原文摘录，旧位置不再跳转。
+- 选中正文后可直接“划线”，也可点“微调”逐字调整起点和终点。轻点已划线的文字可取消划线。章节弹窗的“划线”中可搜索本书摘录、跳回原句或删除。每本书最多 1,000 条，每条最多 2,000 字。正文版本变化后保留原文摘录，旧位置不再跳转。
 - 章节弹窗中的“书签”可保存当前选中的句子及其位置，支持跳转、删除和导出。每本书最多 200 个；正文重新解析后保留旧书签片段，并标记位置失效，避免错误跳转。
 - 阅读统计按书展示临时缓存、服务器固定及本机下载的容量、章节和覆盖率，点击明细可管理听书缓存。覆盖率按当前听书配置的句数去重计算，缺少句数统计时在后台补齐。停止听书 5 秒后或缓存、书籍内容变更后自动更新；手动刷新可重新读取进度并校准缓存统计。
 - 支持目录跳转、上一章、下一章；点击章节标题可筛选目录，或切换到“正文”搜索并跳转到匹配位置。首次正文搜索需要稍等片刻。
@@ -757,10 +757,23 @@ sudo systemctl status trans --no-pager
 以下路径均相对于项目根目录。`.venv/` 在部署时创建，私有配置和运行数据在首次使用相应功能时生成。
 
 ```text
-app.py                             应用入口、登录安全、在线翻译、阅读与听书
+app.py                             应用入口、配置、安全校验、在线翻译与服务组装
+app_files.py                       应用路径与私有文件原子写入
+account_api.py                     登录、设备、双重验证与通行密钥接口
+reader_api.py                      书架、导入、阅读、编辑与进度接口
+reader_store.py                    书籍存储、阅读进度、书架索引与内存缓存
+reader_text.py                     文本规范化、TXT 章节识别与分句
 reader_search.py                   书籍正文搜索与索引
+reader_epub_parser.py              EPUB 文件解析与章节划分
 reader_epub.py                     EPUB 阅读排版、注释与字色
 reader_pdf.py                      PDF 阅读导入的独立受限解析进程
+reader_tts_api.py                  听书、离线下载与统计接口
+reader_audio.py                    音频转码、时长检测与分组
+reader_synthesis.py                语音合成与播放包生成
+reader_offline.py                  服务器固定缓存任务与状态
+reader_tts_store.py                音频引用、分句索引与播放包清单
+reader_tts_cache.py                缓存归属索引与清理
+reader_tts_stats.py                音频覆盖率、统计快照与后台刷新
 reader_backup.py                   备份项目、文件管理与选择恢复
 reader_records.py                  书籍结构、个人记录与章节缓存校验
 reader_annotations.py              正文划线与书架信息
@@ -809,7 +822,7 @@ logs/app.log                       应用日志（自动轮转）
 提交前可运行：
 
 ```bash
-.venv/bin/python -m py_compile app.py reader_search.py reader_epub.py reader_pdf.py reader_backup.py reader_records.py reader_annotations.py reader_health.py backup_settings.py backup_crypto.py pdf_translation.py scripts/migrate_wav_cache_to_m4a.py
+.venv/bin/python -m py_compile *.py scripts/migrate_wav_cache_to_m4a.py
 .venv/bin/python -m unittest discover -s tests -v
 node --test tests/*.test.js  # 需 Node.js 18 或以上
 for file in static/*.js; do node --check "$file"; done  # 需安装 Node.js

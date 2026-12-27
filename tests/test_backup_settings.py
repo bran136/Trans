@@ -16,6 +16,7 @@ class ToolBackupTests(unittest.TestCase):
         self.pdf = self.b.app.extensions['pdf_tasks']
         self.enterContext(patch.object(self.pdf, 'ensure_worker'))
         self.enterContext(patch.object(self.b, 'schedule_tts_cache_stats_refresh'))
+        self.enterContext(patch.object(self.b.audio_stats, 'schedule_tts_cache_stats_refresh'))
         self.enterContext(patch.object(self.b, 'prune_translation_cache'))
         self.password = 'backup-test-password-only'
         self.b.save_dotenv_values({'DEEPSEEK_API_KEY': 'translation-test-secret', 'MIMO_API_KEY': 'tts-test-secret'})

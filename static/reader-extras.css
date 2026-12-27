@@ -63,17 +63,51 @@
   text-underline-offset: .16em;
   text-decoration-skip-ink: none;
 }
-.reader-body #underlineSelection {
-  position: fixed; z-index: 80;
-  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
-  min-height: 38px; padding: 7px 14px;
+#bookFlow .reader-sentence { -webkit-user-select: text; user-select: text; }
+#highlightActions {
+  position: fixed; z-index: 80; display: flex; width: max-content;
   color: var(--ink); background: var(--control); border: 1px solid var(--line-strong);
-  font-size: 14px; font-weight: 600; border-radius: 12px;
-  box-shadow: 0 3px 12px rgba(var(--shadow-rgb), .12);
-  user-select: none; touch-action: manipulation;
+  border-radius: 12px; box-shadow: 0 3px 12px rgba(var(--shadow-rgb), .12);
+  -webkit-user-select: none; user-select: none; touch-action: manipulation;
 }
+.reader-body #highlightActions button {
+  display: flex; align-items: center; justify-content: center; gap: 6px;
+  min-height: 40px; padding: 7px 14px; background: transparent; color: inherit;
+  font-size: 14px; font-weight: 600; border: none; border-radius: 11px;
+}
+.reader-body #highlightActions button:is(:hover, :focus-visible) { color: var(--success); }
+#highlightActions:has(#removeHighlights:not([hidden])) > button { display: none; }
+#highlightActions #underlineSelection::before {
+  content: ""; position: absolute; align-self: center;
+  height: 16px; width: 1px; background: var(--line-strong); left: 0;
+}
+#underlineSelection { position: relative; }
 #underlineSelection svg { color: var(--success); }
-.reader-body #underlineSelection:is(:hover, :focus-visible) { border-color: var(--success); }
+#removeHighlights { max-width: min(78vw, 340px); max-height: 32dvh; overflow: auto; overscroll-behavior: contain; }
+.reader-body #removeHighlights button { width: 100%; white-space: nowrap; gap: 12px; }
+.reader-body #removeHighlights button + button { border-top: 1px solid var(--line); border-radius: 0; }
+#removeHighlights span { flex: 1; text-align: start; font-weight: 400; font-size: 13px; color: var(--muted); white-space: pre-wrap; overflow-wrap: anywhere; }
+#highlightPreview {
+  padding: 12px; border-radius: 10px; background: var(--subtle); color: var(--muted);
+  font: 17px/1.85 var(--reader-font-family, sans-serif);
+  max-height: min(12em, 40dvh); overflow: auto; overscroll-behavior: contain;
+  white-space: pre-wrap; overflow-wrap: anywhere;
+}
+#highlightPreview mark {
+  background: rgba(var(--success-rgb), .2); color: var(--ink);
+  text-decoration: underline 1.5px var(--success); text-underline-offset: .18em;
+}
+.highlight-edges { display: flex; gap: 12px; }
+.highlight-edges > div {
+  flex: 1; display: flex; align-items: center; justify-content: space-between;
+  font-size: 13px; font-weight: 600; background: var(--control); border-radius: 12px; border: 1px solid var(--line);
+}
+.reader-body .highlight-edges button {
+  width: 42px; min-height: 42px; font: 24px/1 system-ui; padding: 0 0 3px;
+  color: var(--ink); background: transparent; border: none; border-radius: 11px; touch-action: manipulation;
+}
+.reader-body .highlight-edges button:disabled { opacity: .25; }
+#highlightLimit { font-size: 13px; color: var(--muted); }
 #highlightMessage {
   position: fixed; z-index: 80; left: 50%; transform: translateX(-50%);
   bottom: calc(74px + env(safe-area-inset-bottom)); pointer-events: none;

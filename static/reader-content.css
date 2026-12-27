@@ -1,0 +1,384 @@
+/* Chapter navigation, listening toolbar and body text. */
+.reading-view {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-rows: auto auto minmax(0, 1fr) auto auto;
+  background: var(--paper);
+}
+
+.reader-toolbar {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  gap: 8px;
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--line);
+  background: rgba(var(--surface-rgb), 0.74);
+}
+
+#readerProgressNotice { grid-column:1 / -1; display:flex; align-items:center; flex-wrap:wrap; gap:6px; }
+#readerProgressNotice #resumeLatestProgressBtn { flex:none; padding:4px 9px; min-height:28px; font-size:12px; }
+
+.theme-dark .reader-toolbar {
+  background: rgba(var(--surface-rgb), 0.72);
+}
+
+.listen-toolbar {
+  display: grid;
+  grid-template-columns: auto auto auto auto auto minmax(0, 1fr);
+  gap: 8px;
+  align-items: center;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--line);
+  background: rgba(var(--surface-rgb), 0.58);
+}
+
+.theme-dark .listen-toolbar {
+  background: rgba(var(--surface-rgb), 0.58);
+}
+
+.listen-toolbar button,
+.listen-toolbar select,
+.listen-toolbar input {
+  min-height: 32px;
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: rgba(var(--surface-rgb), 0.78);
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.listen-toolbar select {
+  width: 76px;
+  padding-right: 24px;
+  appearance: none;
+}
+
+@media (min-width: 761px) {
+  #playbackRateSelect {
+    width: 88px;
+  }
+}
+
+#quickVoiceSelect {
+  min-width: 178px;
+  max-width: min(360px, 34vw);
+}
+
+.sleep-timer-btn {
+  min-width: 72px;
+}
+
+.mimo-balance-panel {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.mimo-balance-panel[hidden] {
+  display: none;
+}
+
+.mimo-balance {
+  min-height: 22px;
+  padding: 2px 0;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.mimo-balance-actions {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 6px;
+}
+
+.mimo-balance-actions a,
+.mimo-balance-actions button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 28px;
+  padding: 4px 9px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: rgba(var(--surface-rgb), 0.78);
+  color: var(--ink);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.mimo-balance-actions button:disabled {
+  cursor: wait;
+  opacity: 0.6;
+}
+
+.theme-dark .mimo-balance-actions a,
+.theme-dark .mimo-balance-actions button {
+  border-color: var(--line);
+  background: rgba(var(--surface-rgb), 0.92);
+  color: var(--ink);
+}
+
+@media (max-width: 560px) {
+  .mimo-balance-panel {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 5px;
+  }
+}
+
+.sleep-panel {
+  display: grid;
+  gap: 12px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+
+.sleep-options {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.sleep-options button,
+.sleep-actions button {
+  min-height: 36px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: rgba(var(--surface-rgb), 0.82);
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.sleep-custom {
+  display: grid;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.sleep-custom input {
+  width: 100%;
+  min-height: 38px;
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--control);
+  color: var(--ink);
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.sleep-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.theme-dark .listen-toolbar button,
+.theme-dark .listen-toolbar select,
+.theme-dark .listen-toolbar input,
+.theme-dark .sleep-options button,
+.theme-dark .sleep-actions button,
+.theme-dark .sleep-custom input {
+  border-color: var(--line);
+  background: rgba(var(--surface-rgb), 0.92);
+  color: var(--ink);
+}
+
+.listen-toolbar button.active {
+  border-color: rgba(var(--accent-rgb), 0.52);
+  background: rgba(var(--accent-rgb), 0.12);
+  color: var(--accent-strong);
+}
+
+.theme-dark .listen-toolbar button.active {
+  color: var(--accent-strong);
+  background: rgba(var(--accent-rgb), 0.18);
+}
+
+.listen-toolbar span {
+  min-width: 0;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chapter-select-btn {
+  width: 100%;
+  height: 34px;
+  min-width: 0;
+  padding-right: 28px;
+  overflow: hidden;
+}
+
+.chapter-select-btn span {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-align: left;
+  white-space: nowrap;
+}
+
+.reader-dialog.chapter-select-dialog .dialog-panel {
+  max-height: none;
+  overflow: hidden;
+}
+
+.chapter-select-list {
+  max-height: min(42vh, 360px);
+  max-height: min(42dvh, 360px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+
+.chapter-select-option {
+  display: block;
+  width: 100%;
+  height: auto;
+  min-height: 40px;
+  padding: 8px 12px;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  background: transparent;
+  color: var(--ink);
+  font-weight: 600;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  text-align: left;
+  white-space: normal;
+}
+
+.chapter-select-option:last-child {
+  border-bottom: 0;
+}
+
+.chapter-select-option.active {
+  background: rgba(var(--accent-rgb), 0.14);
+  color: var(--accent-strong);
+}
+
+@media (min-width: 761px) {
+  .reader-dialog.chapter-select-dialog {
+    width: min(1240px, calc(100vw - 48px));
+  }
+
+  .chapter-select-list {
+    max-height: min(56vh, 480px);
+    max-height: min(56dvh, 480px);
+  }
+}
+
+.theme-dark .reader-actions a,
+.theme-dark .reader-actions button,
+.theme-dark .reader-toolbar button,
+.theme-dark .dialog-head button,
+.theme-dark .setting-row select {
+  border-color: var(--line);
+  background: rgba(var(--surface-rgb), 0.92);
+  color: var(--ink);
+}
+
+.chapter-select-btn,
+.listen-toolbar select {
+  background-image: linear-gradient(45deg, transparent 50%, var(--muted) 50%),
+    linear-gradient(135deg, var(--muted) 50%, transparent 50%);
+  background-position: calc(100% - 12px) calc(50% - 1px),
+    calc(100% - 8px) calc(50% - 1px);
+  background-size: 4px 4px, 4px 4px;
+  background-repeat: no-repeat;
+}
+
+.book-content {
+  grid-row: 3;
+  min-width: 0;
+  min-height: 0;
+  overflow-wrap: anywhere;
+  padding: 46px clamp(24px, 4vw, 80px);
+  overflow: auto;
+  color: var(--ink);
+  font-size: var(--reader-font-size, 18px);
+  line-height: var(--reader-line-height, 1.95);
+  -webkit-overflow-scrolling: touch;
+}
+
+.theme-dark .book-content {
+  color: var(--ink);
+  background: var(--paper);
+}
+
+.reader-body #settingsDialog .dialog-head .theme-toggle { width: 32px; height: 32px; min-height: 32px; padding: 0; }
+
+.book-content.empty {
+  display: grid;
+  place-items: center;
+  color: var(--muted);
+  font-weight: 600;
+}
+
+.chapter-title {
+  margin: 0 0 30px;
+  color: var(--ink);
+  font-size: 1.48em;
+  line-height: 1.35;
+}
+
+.theme-dark .chapter-title {
+  color: var(--ink);
+}
+
+.reader-paragraph {
+  margin: 0 0 var(--reader-paragraph-spacing, 1.22em);
+  font-weight: var(--reader-font-weight, 400);
+}
+
+.reader-figure {
+  margin: 0 0 1.6em;
+  text-align: center;
+}
+
+.reader-figure img {
+  max-width: min(100%, 520px);
+  max-height: 72vh;
+  border-radius: 8px;
+  object-fit: contain;
+}
+
+.reader-sentence {
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .reader-sentence:hover {
+    --sentence-tint: rgba(var(--neutral-rgb), .07);
+  }
+}
+
+/* Keep a gap between inline fragments even with tall CJK fonts at 1.3 line height. */
+.reader-sentence.active { --sentence-tint: rgba(206, 155, 57, .16); }
+.theme-dark .reader-sentence.active { --sentence-tint: rgba(241, 199, 116, .19); }
+.reader-sentence:is(.active, :hover) {
+  background: linear-gradient(var(--sentence-tint, transparent) 0 0) 0 55% / 100% 1.02em no-repeat;
+}
+#bookFlow ::selection { background-color: rgba(var(--success-rgb), .24); }
+.theme-dark #bookFlow ::selection { background-color: rgba(var(--success-rgb), .32); }

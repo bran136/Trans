@@ -1,5 +1,6 @@
-"""Protect book/cache/progress boundaries before changing progress synchronization."""
+"""Protect shared book, audio cache and progress behavior across the reader modules."""
 
+import os
 import unittest
 from unittest.mock import patch
 
@@ -66,11 +67,104 @@ class ReaderDataTests(unittest.TestCase):
     def test_statistics_get_never_starts_a_scan_even_without_a_snapshot(self):
         with self.backend.app.test_request_context(), \
                 patch.object(self.backend, "require_auth", return_value=True), \
-                patch.object(self.backend, "schedule_tts_cache_stats_refresh") as schedule:
+                patch.object(self.backend, "schedule_tts_cache_stats_refresh") as schedule, \
+                patch.object(self.backend.audio_stats, "schedule_tts_cache_stats_refresh") as scan:
             for _ in range(2):
-                response = self.backend.api_reader_audio_statistics()
+                response = self.backend.app.view_functions["api_reader_audio_statistics"]()
                 self.assertFalse(response.get_json()["ready"])
             schedule.assert_not_called()
+            scan.assert_not_called()
+
+    def test_unreadable_indexes_do_not_block_shelf_or_offline_status(self):
+        b = self.backend
+        book_id = self.book["id"]
+        settings = b.load_config()["reader_tts"]
+        original = b.book_record_path(book_id).read_bytes()
+        with patch.object(b, "schedule_tts_cache_stats_refresh"), \
+                patch.object(b.audio_stats, "schedule_tts_cache_stats_refresh") as scan:
+            status = b.offline_audio.tts_offline_book_status
+            expected, _ = status(self.book, settings)
+            snapshot, = b.book_dir(book_id).glob("tts_offline_status_*.json")
+            for path in (b.READER_INDEX_FILE, b.book_tts_sentence_index_path(book_id),
+                         snapshot, b.READER_DIR / "tts_cache_stats.json"):
+                path.write_bytes(b"\xff")
+            self.assertEqual([item["id"] for item in b.load_book_index_or_rebuild()], [book_id])
+            self.assertEqual(status(self.book, settings)[0], expected)
+            self.assertTrue(status(self.book, settings)[1]["snapshot_hit"])
+            b.audio_stats.load_tts_cache_stats_snapshot()
+            scan.assert_not_called()
+        self.assertEqual(b.book_record_path(book_id).read_bytes(), original)
+
+    def test_playback_and_offline_manifest_reuse_the_same_cached_sentence(self):
+        b = self.backend
+        config = b.load_config()
+        settings = config["reader_tts"]
+        settings.update(enabled=True, api_key="sk-test-only", cache_enabled=True)
+        self.book["chapters"][0]["text"] = "只有一句。"
+        b.write_book_record(self.book)
+        chapter = b.tts_offline_chapter_data(self.book, 0, settings)
+        sentence, = chapter["sentences"]
+        path = b.tts_cache_path(sentence["cache_key"], "m4a")
+        path.parent.mkdir(exist_ok=True)
+        path.write_bytes(b"cached-audio")
+        b.save_tts_offline_ref(self.book["id"], chapter, sentence, b.tts_offline_profile_key(settings),
+                               "m4a", path.stat().st_size)
+        payload = {"book_id": self.book["id"], "chapter_index": 0, "sentence_index": 0}
+        with b.app.test_request_context(method="POST", json=payload), \
+                patch.object(b, "load_config", return_value=config), \
+                patch.object(b, "require_auth", return_value=True), \
+                patch.object(b.audio_cache, "maybe_prune_tts_pack_cache"), \
+                patch.object(b.synthesis, "request_mimo_tts", side_effect=AssertionError("cache miss")), \
+                patch("reader_synthesis.tts_audio_duration", return_value=6.0) as duration:
+            play = b.app.view_functions["api_reader_tts_pack"]
+            online = play().get_json()
+            self.assertEqual(play().get_json(), online)
+            duration.assert_called_once_with(path)
+            offline = b.app.view_functions["api_book_tts_offline_manifest"](self.book["id"], 0).get_json()
+            entry, = offline["entries"]
+            self.assertEqual(entry["pack_key"], online["pack_key"])
+            self.assertEqual(entry["segments"], online["segments"])
+
+            # A second book can stream the same sentence without pinning it.
+            # Delete the first book between publishing the second URL and fetching it.
+            peer = "2" * 32
+            b.write_book_record({**self.book, "id": peer})
+            os.utime(path, (1, 1))
+            with b.app.test_request_context(method="POST", json={**payload, "book_id": peer}):
+                other = play().get_json()
+            self.assertNotEqual(other["pack_key"], online["pack_key"])
+            with patch.object(b, "invalidate_tts_cache_stats"):
+                b.delete_tts_offline_refs(self.book["id"], delete_files=True)
+            with b.app.test_request_context():
+                response = b.app.make_response(b.app.view_functions["api_reader_tts_pack_audio"](other["pack_key"]))
+                self.addCleanup(response.close)
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(b"".join(response.response), b"cached-audio")
+
+    def test_book_deletion_keeps_audio_pinned_during_pack_cleanup(self):
+        b = self.backend
+        settings = b.load_config()["reader_tts"]
+        profile = b.tts_offline_profile_key(settings)
+        chapter = b.tts_offline_chapter_data(self.book, 0, settings)
+        shared, private = chapter["sentences"]
+        paths = [b.tts_cache_path(s["cache_key"], "m4a") for s in (shared, private)]
+        paths[0].parent.mkdir(exist_ok=True)
+        for sentence, path in zip((shared, private), paths):
+            path.write_bytes(b"audio")
+            os.utime(path, (1, 1))  # Outside the grace period for active playback.
+            b.save_tts_offline_ref(self.book["id"], chapter, sentence, profile, "m4a", 5)
+
+        def start_other_download(*args):
+            # Another book can pin the same sentence before writing its size.
+            b.save_tts_offline_ref("2" * 32, chapter, shared, profile, "m4a")
+            return {"entries": 0, "size_bytes": 0}
+
+        with patch.object(b, "invalidate_tts_cache_stats"), \
+                patch.object(b.audio_cache, "delete_unpinned_tts_pack_files", side_effect=start_other_download):
+            result = b.delete_tts_offline_refs(self.book["id"], delete_files=True)
+        self.assertTrue(paths[0].is_file())
+        self.assertFalse(paths[1].exists())
+        self.assertEqual(result["removed_size_bytes"], 5)
 
     def test_audio_update_builds_missing_shared_counts_once_and_empty_cache_is_zero(self):
         import copy
@@ -81,7 +175,7 @@ class ReaderDataTests(unittest.TestCase):
                  "_files": {"temporary": {}, "fixed": {}},
                  "_chapters": {}, "_coverage_unknown": False}
         with patch.object(self.backend, "schedule_tts_cache_stats_refresh") as schedule:
-            result = self.backend.finish_book_audio_statistics({book_id: copy.deepcopy(empty)}, "p", settings)["books"][book_id]
+            result = self.backend.audio_stats.finish_book_audio_statistics({book_id: copy.deepcopy(empty)}, "p", settings)["books"][book_id]
             self.assertEqual(result["temporary"]["coverage_percent"], 0)
             self.assertEqual(result["fixed"]["coverage_percent"], 0)
             self.assertEqual(result["coverage_percent"], 0)
@@ -89,7 +183,7 @@ class ReaderDataTests(unittest.TestCase):
             cached = copy.deepcopy(empty)
             cached["_files"]["temporary"] = {"p:audio": 100}
             cached["_chapters"] = {"0": {"hash": {"temporary": {0}, "fixed": set()}}}
-            after = self.backend.finish_book_audio_statistics({book_id: copy.deepcopy(cached)}, "p", settings)["books"][book_id]
+            after = self.backend.audio_stats.finish_book_audio_statistics({book_id: copy.deepcopy(cached)}, "p", settings)["books"][book_id]
             self.assertTrue(after["coverage_verified"])
             self.assertGreater(after["total_sentences"], 0)
             self.assertEqual(after["temporary"]["coverage_percent"], round(100 / after["total_sentences"], 1))
@@ -99,7 +193,7 @@ class ReaderDataTests(unittest.TestCase):
             index_path = self.backend.book_tts_sentence_index_path(book_id)
             index_before = (index_path.read_bytes(), index_path.stat().st_mtime_ns)
             with patch.object(self.backend, "ensure_tts_sentence_counts", side_effect=AssertionError("must reuse valid counts")):
-                again = self.backend.finish_book_audio_statistics({book_id: cached}, "p", settings)["books"][book_id]
+                again = self.backend.audio_stats.finish_book_audio_statistics({book_id: cached}, "p", settings)["books"][book_id]
             self.assertEqual(again["temporary"], after["temporary"])
             self.assertEqual((index_path.read_bytes(), index_path.stat().st_mtime_ns), index_before)
             schedule.assert_not_called()
@@ -130,7 +224,7 @@ class ReaderDataTests(unittest.TestCase):
                 "progress_version": version, "progress_writer": writer, "progress_sequence": sequence}
         with self.backend.app.test_request_context(method="PUT", json=body), \
                 patch.object(self.backend, "require_auth", return_value=True):
-            response = self.backend.app.make_response(self.backend.api_book_progress(self.book["id"]))
+            response = self.backend.app.make_response(self.backend.app.view_functions["api_book_progress"](self.book["id"]))
             return response.status_code, response.get_json()
 
     def test_old_device_cannot_replace_newer_progress(self):
@@ -162,7 +256,7 @@ class ReaderDataTests(unittest.TestCase):
     def bookmarks(self, method="GET", payload=None):
         with self.backend.app.test_request_context(method=method, json=payload), \
                 patch.object(self.backend, "require_auth", return_value=True):
-            response = self.backend.app.make_response(self.backend.api_book_bookmarks(self.book["id"]))
+            response = self.backend.app.make_response(self.backend.app.view_functions["api_book_bookmarks"](self.book["id"]))
             return response.status_code, response.get_json()
 
     def test_bookmark_uses_server_text_and_deduplicates_position(self):

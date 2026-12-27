@@ -31,6 +31,36 @@ function clock() {
     setInterval() {}, clearInterval() {} };
 }
 
+test('reader scripts in template order bind the real controls once before startup', () => {
+  const html = fs.readFileSync(path.join(__dirname, '../templates/reader.html'), 'utf8');
+  const bound = [];
+  const context = vm.createContext({
+    window: { addEventListener() {}, TransUI: { setupScrollFades() {} } },
+    document: {
+      addEventListener() {}, querySelector() { return null; }, querySelectorAll() { return []; },
+      getElementById(id) {
+        if (!html.includes('id="' + id + '"')) return null;
+        return { addEventListener(event, handler) {
+          assert.equal(typeof handler, 'function', id);
+          bound.push(id + ':' + event);
+        } };
+      },
+    },
+  });
+  // Use a single global scope, just like classic scripts in the browser.
+  for (const [, file] of html.matchAll(/asset_url\('(reader[\w-]*\.js)'\)/g)) {
+    const entry = file === 'reader.js';
+    const source = entry ? code(file, 'const readerState', 'const readerPages =')
+      : fs.readFileSync(path.join(__dirname, '../static', file), 'utf8');
+    vm.runInContext(source, context, { filename: file });
+    if (entry) break;
+  }
+  for (const id of ['manageBtn', 'chapterSelectBtn', 'sleepChapterBtn', 'statisticsBtn',
+    'saveTtsConfigBtn', 'closeTocEditBtn', 'settingsBtn', 'cacheServerOfflineBtn']) {
+    assert.equal(bound.filter(key => key === id + ':click').length, 1, id);
+  }
+});
+
 test('empty local downloads need no server counts, but unindexed audio stays unverified', async () => {
   let keys = [];
   const db = { transaction() {
@@ -44,7 +74,7 @@ test('empty local downloads need no server counts, but unindexed audio stays unv
   const context = vm.createContext({ readerState: { books: [{ id: 'new-book' }] },
     openTtsOfflineDb: async () => db, statisticsBookAudio: () => null,
     TTS_OFFLINE_PACK_STORE: 'packs', TTS_OFFLINE_PACK_META_STORE: 'metadata' });
-  vm.runInContext(code('reader.js', 'async function localAudioStatistics(', 'async function refreshAudioStatistics('), context);
+  vm.runInContext(code('reader-statistics.js', 'async function localAudioStatistics(', 'async function refreshAudioStatistics('), context);
   let result = (await context.localAudioStatistics({})).get('new-book');
   assert.equal(result.unknown, false); assert.equal(result.coverage_percent, 0);
   keys = ['new-book:pack'];
@@ -89,7 +119,7 @@ test('import completion stays visible without scheduling expiry across polling',
     renderImportJobs() {}, loadBooks: async () => {}, activeImportCount: () => 0,
     setUploadMessage: (...args) => notices.push(args),
   });
-  vm.runInContext(code('reader.js', 'async function loadImportJobs()', 'function startImportPolling()'), context);
+  vm.runInContext(code('reader-shelf.js', 'async function loadImportJobs()', 'function startImportPolling()'), context);
   await context.loadImportJobs();
   assert.deepEqual(notices, [['导入完成', 'success', 0]]);
   now = 3600000; await context.loadImportJobs();
@@ -97,7 +127,7 @@ test('import completion stays visible without scheduling expiry across polling',
   $('uploadForm').classList.toggle = () => {};
   $('uploadMessage').textContent = '导入完成'; $('uploadMessage').dataset.feedback = 'success';
   context.escapeHtml = String;
-  vm.runInContext(code('reader.js', 'function statusText(job)', 'async function loadImportJobs()'), context);
+  vm.runInContext(code('reader-shelf.js', 'function statusText(job)', 'async function loadImportJobs()'), context);
   context.renderImportJobs();
   assert.equal($('importJobs').hidden, false);
   assert.match($('importJobs').innerHTML, /导入完成/);
@@ -124,7 +154,7 @@ test('progress conflicts remain visible and a late old-book response cannot affe
   const context = vm.createContext({ $, readerState: state, AbortController, setStatus() {},
     window: { ...time, TransUI: createFeedback(time) },
     api: async () => { calls++; throw Object.assign(Error('其他页面已更新进度，请重新打开本书后继续同步'), { code: 'progress_conflict' }); } });
-  vm.runInContext(code('reader.js', 'function renderProgressNotice()', 'const PLAYBACK_DIAGNOSTIC_KEY'), context);
+  vm.runInContext(code('reader-chapter.js', 'function renderProgressNotice()', 'async function moveChapter('), context);
   const snapshot = { bookId: 'a', chapter: 0, sentence: 0, percent: 0, contentRevision: 'r', progressSession: session };
   await context.saveProgress(snapshot);
   assert.equal(session.blocked, true);
@@ -159,7 +189,7 @@ test('explicit progress recovery uses the server position instead of a stale she
     api: async () => ({ book: { id: 'a', progress_version: 12, progress: { chapter: 4, sentence: 7 } }, chapters: [] }),
     loadChapter: async (...args) => { position = args; },
   });
-  vm.runInContext(code('reader.js', 'async function openBook(', 'function syncReaderNavigation('), context);
+  vm.runInContext(code('reader-chapter.js', 'async function openBook(', 'function syncReaderNavigation('), context);
   await context.openBook('a', 0, 0, false, true);
   assert.deepEqual(position, [4, 7]);
   assert.equal(state.progressSession.version, 12);
@@ -451,9 +481,9 @@ test('restoring one card preserves other books, tool choices and scroll position
 test('EPUB speech keeps original indices and skips only explicit silent text', () => {
   const sentences = [{index:0, text:'甲①', tts_text:'甲'}, {index:1, text:'① 解释', tts_text:''}, {index:2, text:'正文'}];
   const context = vm.createContext({readerState:{sentences}});
-  vm.runInContext(code('reader.js','function normalizedOfflineTtsText(', 'function offlinePackRecordId(')
-    + code('reader.js','function chapterSentenceTextMap(', 'async function localOfflinePackForChapter(')
-    + code('reader.js','function sentenceText(', 'function normalizedPackManifest('), context);
+  vm.runInContext(code('reader-local-audio.js','function normalizedOfflineTtsText(', 'function offlinePackRecordId(')
+    + code('reader-local-audio.js','function chapterSentenceTextMap(', 'async function localOfflinePackForChapter(')
+    + code('reader-playback.js','function sentenceText(', 'function normalizedPackManifest('), context);
   const text = context.chapterSentenceTextMap({paragraphs:[{sentences}]});
   assert.deepEqual([...text.keys()], [0, 1, 2]);
   assert.deepEqual([...text.values()], ['甲', '', '正文']);
@@ -464,7 +494,7 @@ test('MiMo balance timer respects remaining server TTL', () => {
   let delay;
   const context = vm.createContext({readerState:{}, window:{clearTimeout(){}, setTimeout(fn, ms){ delay = ms; }},
     Date:{now:()=>10000}, loadMimoBalance(){}});
-  vm.runInContext(code('reader.js','function scheduleMimoBalanceRefresh(', 'async function loadMimoBalance('), context);
+  vm.runInContext(code('reader-voices.js','function scheduleMimoBalanceRefresh(', 'async function loadMimoBalance('), context);
   context.scheduleMimoBalanceRefresh(35);
   assert.equal(delay, 35000);
   assert.equal(context.readerState.mimoBalanceRefreshAt, 45000);
@@ -499,6 +529,38 @@ test('paged reading preserves the sentence when a spread narrows and keeps audio
   const source = fs.readFileSync(path.join(__dirname, '../static/reader-pages.js'), 'utf8');
   const pages = vm.runInContext(source + '\nsetupReaderPages()', context);
   assert.equal($('pageNumber').textContent, '1–2 / 5 页');
+  // Long press before WebKit starts reporting a selection, then a drag
+  // where selection starts after pointer capture. Neither should turn a page.
+  let captured = false;
+  const selection = { isCollapsed: true, anchorNode: flow };
+  viewport.contains = node => node === flow;
+  context.getSelection = () => selection;
+  viewport.setPointerCapture = () => { captured = true; };
+  viewport.hasPointerCapture = () => captured;
+  viewport.releasePointerCapture = () => { captured = false; };
+  const touch = (type, x, timeStamp) => viewport.listeners[type]({
+    type, clientX: x, clientY: 30, timeStamp, isPrimary: true, pointerType: 'touch',
+    pointerId: 1, target: { closest: () => true },
+  });
+  touch('pointerdown', 300, 0);
+  touch('pointermove', 100, 500);
+  touch('pointerup', 100, 550);
+  assert.equal(captured, false);
+  touch('pointerdown', 300, 600);
+  touch('pointermove', 100, 700);
+  assert.equal(captured, true);
+  selection.isCollapsed = false;
+  touch('pointerup', 100, 750);
+  assert.equal(captured, false);
+  assert.equal(flow.style.transform, 'translateX(0px)');
+  assert.equal($('pageNumber').textContent, '1–2 / 5 页');
+  // Selecting text in a separate panel must not block a swipe in the book.
+  selection.anchorNode = $('bookNotePanel');
+  touch('pointerdown', 300, 800);
+  touch('pointermove', 100, 900);
+  assert.equal(captured, true);
+  touch('pointercancel', 100, 950);
+  selection.isCollapsed = true;
   $('nextPage').listeners.click();
   assert.equal(readerState.progressSentence, 2);
   assert.equal($('pageNumber').textContent, '3–4 / 5 页');

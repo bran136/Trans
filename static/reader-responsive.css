@@ -1,0 +1,877 @@
+/* Version badge and shared responsive, theme and device overrides. Load after component styles. */
+.reader-version {
+  position: fixed;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  right: 12px;
+  bottom: 7px;
+  padding: 5px 9px;
+  border: 1px solid rgba(var(--accent-rgb), 0.18);
+  border-radius: 999px;
+  background: rgba(var(--surface-rgb), 0.78);
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  box-shadow: 0 8px 22px rgba(var(--shadow-rgb), 0.08);
+  pointer-events: auto;
+}
+
+.version-github-link {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  opacity: 0.72;
+  touch-action: manipulation;
+  transition: opacity 0.16s ease, transform 0.16s ease;
+}
+
+.version-github-link::before {
+  content: "";
+  position: absolute;
+  inset: -8px;
+  border-radius: 50%;
+}
+
+.version-github-link img {
+  display: block;
+  width: 14px;
+  height: 14px;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .version-github-link:hover {
+    opacity: 1;
+    transform: translateY(-1px);
+  }
+}
+
+.version-github-link:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+@media (max-width: 760px) {
+  .action-confirm-overlay .dialog-head {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .action-confirm-overlay .dialog-actions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    width: 100%;
+  }
+
+  .action-confirm-overlay .dialog-actions button {
+    min-width: 0;
+  }
+
+  .font-picker {
+    grid-template-columns: 1fr;
+  }
+
+  .reader-body {
+    min-height: 100dvh;
+    overflow: hidden;
+  }
+
+  .reader-shell {
+    /* Anchor the frame to the viewport from the first paint, including PWA
+       startup. Only the book list and reading content scroll inside it. */
+    position: fixed;
+    inset: 0;
+    width: calc(100% - 16px);
+    height: auto;
+    padding: max(8px, env(safe-area-inset-top)) 0 calc(10px + env(safe-area-inset-bottom, 0px));
+    overflow: hidden;
+  }
+
+  /* Keep the first render and view switches in the same bounded rectangle.
+     Panel contents must not determine the flex item's height. */
+
+  .reader-stage {
+    position: relative;
+    flex: 1 1 0;
+  }
+
+  .shelf-view,
+  .reading-view {
+    position: absolute;
+    inset: 0;
+    height: auto;
+  }
+
+  .reader-topbar {
+    display: grid;
+    grid-template-columns: 1fr;
+    grid-template-rows: 36px 34px;
+    gap: 2px;
+    position: relative;
+    z-index: 20;
+    margin-bottom: 4px;
+  }
+
+  .reader-topbar > div {
+    height: 36px;
+    padding-right: 82px;
+  }
+
+  .reader-topbar h1 {
+    font-size: 28px;
+  }
+
+  .reader-actions {
+    display: grid;
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    gap: 4px;
+    height: 34px;
+    width: 100%;
+    padding: 2px 0;
+    background: var(--reader-page-background);
+  }
+
+  .reader-actions a,
+  .reader-actions button {
+    min-width: 0;
+    min-height: 30px;
+    padding: 0 2px;
+    font-size: clamp(12px, 3.4vw, 14px);
+    white-space: nowrap;
+  }
+
+  .shelf-head {
+    grid-template-columns: 1fr;
+  }
+
+  .shelf-head h2 {
+    font-size: 24px;
+  }
+
+  .book-list {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-auto-rows: 132px;
+    justify-content: stretch;
+    overflow-x: hidden;
+    overscroll-behavior-y: contain;
+  }
+
+  .book-item {
+    height: 132px;
+  }
+
+  .reader-toolbar {
+    position: relative;
+    z-index: 12;
+    gap: 6px;
+    padding: 4px 8px;
+    border-radius: 18px 18px 0 0;
+    box-shadow: 0 8px 18px rgba(var(--shadow-rgb), 0.08);
+  }
+
+  .reader-body .reading-view .listen-toolbar {
+    position: relative;
+    grid-column: 1;
+    grid-row: 2;
+    align-self: start;
+    z-index: 11;
+    grid-template-columns: auto auto auto minmax(76px, 1fr) auto;
+    gap: 3px 6px;
+    padding: 4px 8px;
+    background: rgba(var(--surface-rgb), 0.58);
+    box-shadow: 0 8px 18px rgba(var(--shadow-rgb), 0.06);
+  }
+
+  .listen-toolbar button,
+  .listen-toolbar select,
+  .listen-toolbar input {
+    min-height: 30px;
+    padding: 0 8px;
+    font-size: 13px;
+  }
+
+  .listen-toolbar select {
+    padding-right: 20px;
+    width: 64px;
+  }
+
+  #quickVoiceSelect {
+    width: 100%;
+    min-width: 76px;
+  }
+
+  .sleep-timer-btn {
+    min-width: 58px;
+    padding: 0 8px;
+  }
+
+  .sleep-options {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .listen-toolbar span {
+    grid-column: 1 / -1;
+    line-height: 1.25;
+    overflow: visible;
+    text-overflow: clip;
+    white-space: normal;
+  }
+
+  .reader-toolbar button {
+    min-height: 32px;
+    padding: 0 9px;
+    font-size: 14px;
+    white-space: nowrap;
+  }
+
+  .chapter-select-btn {
+    height: 32px;
+    padding: 0 28px 0 8px;
+    font-size: 14px;
+  }
+
+  .book-content {
+    grid-column: 1;
+    overflow-x: hidden;
+    overscroll-behavior-y: contain;
+  }
+
+  .tts-settings-grid {
+    grid-template-columns: 1fr;
+    gap: 6px;
+  }
+
+  .tts-dialog .dialog-panel {
+    gap: 8px;
+    padding: 10px 12px;
+  }
+
+  .tts-config-panel {
+    gap: 6px;
+    padding-top: 5px;
+  }
+
+  .tts-settings-grid label {
+    gap: 3px;
+  }
+
+  .tts-settings-grid input,
+  .tts-settings-grid select {
+    min-height: 34px;
+  }
+
+  #ttsStylePrompt {
+    min-height: 38px;
+    padding: 7px 9px;
+    overflow-y: hidden;
+    resize: none;
+  }
+
+  .tts-cache-row {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 3px;
+    padding-top: 0;
+  }
+
+  .manage-book-row {
+    grid-template-columns: 1fr;
+    align-items: stretch;
+  }
+
+  .manage-book-actions {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    justify-content: stretch;
+  }
+
+  .manage-action-spacer {
+    display: none;
+  }
+
+  .statistics-book-meta {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 3px;
+  }
+
+  .reader-version {
+    position: absolute;
+    top: max(10px, env(safe-area-inset-top));
+    right: max(8px, env(safe-area-inset-right));
+    bottom: auto;
+    z-index: 30;
+    width: max-content;
+    padding: 4px 8px;
+    font-size: 10px;
+    opacity: 0.82;
+  }
+
+  .mimo-balance-actions a,
+  .mimo-balance-actions button,
+  .font-load-button,
+  .toc-edit-actions button {
+    min-height: 34px;
+  }
+}
+
+@media (max-width: 640px) {
+  .tts-dialog,
+  .offline-cache-dialog {
+    width: calc(100vw - 16px);
+  }
+
+  .tts-dialog .dialog-panel,
+  .offline-cache-dialog .dialog-panel {
+    max-height: calc(100vh - 24px);
+    max-height: calc(100dvh - max(12px, env(safe-area-inset-top)) - max(12px, env(safe-area-inset-bottom)));
+  }
+
+  .offline-cache-dialog .dialog-panel {
+    padding-bottom: max(12px, env(safe-area-inset-bottom));
+  }
+
+  .offline-cache-presets button,
+  .offline-cache-actions button {
+    min-height: 38px;
+  }
+
+  .offline-cache-retry,
+  .offline-cache-cancel {
+    min-height: 30px;
+  }
+
+  .offline-chapter-item {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+
+  .offline-chapter-state {
+    grid-column: 2;
+    text-align: left;
+  }
+
+  .offline-cache-actions {
+    flex-wrap: wrap;
+  }
+
+  .offline-cache-actions button {
+    flex: 1 1 calc(50% - 8px);
+  }
+}
+
+/* Reparse uses the same indeterminate indicator as book import. */
+
+.reparse-progress {
+  height: 6px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .reparse-progress.parsing div {
+    animation: none;
+    width: 100%;
+    opacity: .65;
+  }
+}
+
+/* Reader component presentation and responsive settings. */
+
+:where(.reader-body) .reader-topbar h1 {
+  color: var(--ink);
+  font-family: inherit;
+  font-weight: 650;
+  text-shadow: none;
+  letter-spacing: -0.7px;
+}
+
+:where(.reader-body) .reader-topbar h1 {
+  font-size: clamp(24px, 2.4vw, 30px);
+}
+
+:where(.reader-body) .reader-topbar h1::after {
+  display: none;
+}
+
+:where(.reader-body) .shelf-view,
+:where(.reader-body) .reading-view {
+  border-color: var(--line);
+}
+
+:where(.reader-body) .shelf-head h2 {
+  font-size: 24px;
+  font-weight: 600;
+}
+
+:where(.reader-body) .book-item {
+  background: linear-gradient(160deg, var(--subtle), var(--panel) 65%);
+  border-radius: 12px;
+  box-shadow: 0 2px 6px rgba(var(--shadow-rgb), 0.035);
+}
+
+:where(.reader-body) .book-cover {
+  border-radius: 11px 11px 0 0;
+}
+
+:where(.reader-body) .book-item .book-cover {
+  display: none;
+}
+
+:where(.reader-body) .book-item.active {
+  border-color: var(--accent);
+  box-shadow: inset 3px 0 0 var(--accent), 0 3px 12px rgba(var(--shadow-rgb), 0.06);
+}
+
+.theme-dark .reader-topbar h1 {
+  color: var(--ink);
+  text-shadow: none;
+}
+
+.theme-dark .book-item {
+  background: var(--panel);
+}
+
+.theme-dark .book-item.active {
+  border-color: var(--accent-strong);
+  box-shadow: inset 3px 0 0 var(--accent-strong);
+}
+
+.theme-dark button:focus-visible,
+.theme-dark a:focus-visible,
+.theme-dark select:focus-visible,
+.theme-dark input:focus-visible {
+  outline-color: var(--accent-strong);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .theme-dark .reader-actions a:hover,
+  .theme-dark .reader-actions button:hover {
+    color: var(--accent-strong);
+  }
+}
+
+:where(.reader-body) .font-option,
+#readingMode button {
+  background: var(--subtle);
+  border-color: var(--line);
+}
+
+.theme-dark .font-option {
+  background: var(--subtle);
+}
+
+.theme-dark .dialog-panel {
+  background: var(--panel);
+  border-color: var(--line);
+}
+
+.theme-dark .reader-toolbar,
+.theme-dark .listen-toolbar {
+  background: var(--panel);
+}
+
+.theme-dark .reader-version {
+  background: var(--panel);
+  color: var(--muted);
+}
+
+:where(.reader-body) .upload-drop,
+.theme-dark .upload-drop {
+  background: var(--subtle);
+  border-color: var(--line-strong);
+}
+
+:where(.reader-body) .upload-drop:hover,
+:where(.reader-body) .upload-drop.loading {
+  border-color: var(--accent);
+  box-shadow: var(--shadow);
+}
+
+.theme-dark .font-option.active,
+:where(.reader-body) .font-option.active {
+  background: var(--selected);
+}
+
+.theme-dark .font-option.active:hover,
+:where(.reader-body) .font-option.active:hover {
+  background: var(--selected);
+}
+
+.theme-dark .book-cover::after {
+  background: linear-gradient(180deg, transparent 50%, var(--panel));
+}
+
+:where(.reader-body) .book-cover::after {
+  background: linear-gradient(180deg, transparent 55%, var(--panel));
+}
+
+:where(.reader-body) .reader-topbar #readerStatus[hidden] {
+  display: none;
+}
+
+/* Reading modes and fonts share the same selected palette in both themes. */
+.reader-body .font-option.active {
+  position: relative;
+  padding-inline: 26px;
+}
+
+#readingMode button[aria-pressed="true"],
+.reader-body .font-option.active,
+.reader-body .font-option.active:hover,
+.reader-body .font-option.active:focus,
+.reader-body .font-option.active:focus-visible {
+  background: rgba(var(--accent-rgb), .16);
+  border-color: var(--accent);
+  color: var(--accent-strong);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+.reader-body .font-option.active::after {
+  content: "✓";
+  position: absolute;
+  right: 9px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--accent-strong);
+  font-size: 13px;
+}
+
+:where(.reader-body) .mimo-balance-actions a {
+  transition: border-color 140ms ease, color 140ms ease;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .reader-body .mimo-balance-actions a:hover {
+    border-color: var(--accent);
+    color: var(--accent-strong);
+  }
+}
+
+/* Keep narrow screens within the viewport; content scrolls in its own panel. */
+
+@media (max-width: 760px) {
+  .reader-body .reader-shell {
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .reader-body :is(.shelf-view, .reading-view) {
+    min-width: 0;
+  }
+
+  .reader-body .reader-paragraph {
+    overflow-wrap: anywhere;
+  }
+}
+
+/* Listening status stays between the title and actions, including long errors. */
+
+:where(.reader-body) #ttsDialog .dialog-head {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 8px;
+}
+
+:where(.reader-body) #ttsDialog .dialog-head h2 {
+  white-space: nowrap;
+}
+
+:where(.reader-body) #ttsDialog .dialog-head .dialog-actions {
+  grid-column: 3;
+  grid-row: 1;
+  flex-wrap: nowrap;
+}
+
+:where(.reader-body) #ttsDialog .dialog-head button {
+  white-space: nowrap;
+}
+
+:where(.reader-body) #ttsDialog #ttsConfigMessage {
+  min-width: 0;
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* Desktop listening settings: connection fields above a complete voice row. */
+
+@media (min-width: 761px) {
+  :where(.reader-body) #ttsDialog {
+    width: min(760px, calc(100vw - 48px));
+  }
+
+  :where(.reader-body) #ttsDialog .dialog-panel {
+    padding: 22px 24px;
+    gap: 16px;
+  }
+
+  :where(.reader-body) #ttsDialog .dialog-head h2 {
+    font-size: 21px;
+  }
+
+  :where(.reader-body) #ttsDialog .dialog-head button {
+    min-height: 36px;
+    padding: 0 16px;
+    font-size: 14px;
+  }
+
+  :where(.reader-body) #ttsDialog .tts-config-panel {
+    gap: 16px;
+    padding-top: 16px;
+  }
+
+  :where(.reader-body) #ttsDialog .tts-settings-grid {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    gap: 14px 16px;
+  }
+
+  :where(.reader-body) #ttsDialog .tts-settings-grid label {
+    grid-column: span 2;
+    min-width: 0;
+    gap: 7px;
+    color: var(--ink);
+    font-size: 14px;
+    font-weight: 500;
+  }
+
+  :where(.reader-body) #ttsDialog .tts-settings-grid .tts-connection-field {
+    grid-column: span 3;
+  }
+
+  :where(.reader-body) #ttsDialog .tts-settings-grid .tts-wide {
+    grid-column: 1 / -1;
+  }
+
+  :where(.reader-body) #ttsDialog .tts-settings-grid :is(input, select, textarea) {
+    min-width: 0;
+    min-height: 40px;
+    font-size: 15px;
+    font-weight: 400;
+  }
+
+  :where(.reader-body) #ttsDialog .tts-settings-grid textarea {
+    min-height: 82px;
+    line-height: 1.6;
+  }
+
+  :where(.reader-body) #ttsDialog .setting-check {
+    font-size: 14px;
+    font-weight: 500;
+  }
+
+  :where(.reader-body) #ttsDialog .mimo-balance-panel {
+    padding: 10px 12px;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    background: var(--subtle);
+    flex-wrap: wrap;
+  }
+
+  :where(.reader-body) #ttsDialog .mimo-balance {
+    font-size: 14px;
+  }
+
+  :where(.reader-body) #ttsDialog .mimo-balance-actions :is(button, a) {
+    min-height: 32px;
+    padding: 5px 10px;
+    font-size: 13px;
+    font-weight: 500;
+  }
+
+  :where(.reader-body) #ttsDialog .tts-cache-row {
+    flex-wrap: wrap;
+    gap: 8px 16px;
+    padding-top: 14px;
+    border-top: 1px solid var(--line);
+  }
+
+  :where(.reader-body) #ttsDialog .tts-cache-stats,
+  :where(.reader-body) #ttsDialog .reader-config-message:not([data-feedback-box]) {
+    font-size: 13px;
+    font-weight: 400;
+  }
+}
+
+/* Equalize native desktop controls without changing touch-device Safari. */
+
+@media (min-width: 761px) and (hover: hover) and (pointer: fine) {
+  :where(.reader-body) #ttsDialog :is(#ttsModel, #ttsVoiceId, #ttsChunkChars) {
+    box-sizing: border-box;
+    height: 40px;
+    min-height: 40px;
+    padding-block: 0;
+  }
+}
+
+/* Compact mobile listening settings without changing the control type scale. */
+
+@media (max-width: 760px) {
+  :where(.reader-body) #ttsDialog {
+    width: calc(100vw - 16px);
+    max-width: calc(100vw - 16px);
+  }
+
+  :where(.reader-body) #ttsDialog .dialog-panel {
+    padding: 8px 12px;
+    gap: 8px;
+  }
+
+  :where(.reader-body) #ttsDialog .dialog-head button {
+    min-height: 30px;
+    padding: 0 10px;
+  }
+
+  :where(.reader-body) #ttsDialog .tts-config-panel {
+    gap: 8px;
+    padding-top: 8px;
+  }
+
+  :where(.reader-body) #ttsDialog .tts-settings-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 7px 10px;
+  }
+
+  :where(.reader-body) #ttsDialog .tts-settings-grid label {
+    min-width: 0;
+    gap: 3px;
+    line-height: 1.3;
+  }
+
+  :where(.reader-body) #ttsDialog .tts-settings-grid :is(.tts-connection-field, .tts-model-field, .tts-wide) {
+    grid-column: 1 / -1;
+  }
+
+  :where(.reader-body) #ttsDialog .tts-settings-grid :is(input, select) {
+    min-width: 0;
+    min-height: 32px;
+    height: 32px;
+    padding: 0 9px;
+    font-weight: 400;
+  }
+
+  :where(.reader-body) #ttsDialog .tts-settings-grid textarea {
+    padding: 6px 9px;
+    font-weight: 400;
+  }
+
+  :where(.reader-body) #ttsDialog .setting-check {
+    gap: 7px;
+    line-height: 1.4;
+    font-weight: 500;
+  }
+
+  :where(.reader-body) #ttsDialog .mimo-balance-panel {
+    gap: 5px;
+    padding: 7px 9px;
+    border: 1px solid var(--line);
+    border-radius: 9px;
+    background: var(--subtle);
+  }
+
+  :where(.reader-body) #ttsDialog .mimo-balance {
+    min-height: 0;
+    padding: 0;
+    line-height: 1.4;
+  }
+
+  :where(.reader-body) #ttsDialog .mimo-balance-actions {
+    gap: 5px;
+    flex-wrap: wrap;
+  }
+
+  :where(.reader-body) #ttsDialog .mimo-balance-actions :is(a, button) {
+    min-height: 28px;
+    padding: 3px 8px;
+    font-weight: 400;
+  }
+
+  :where(.reader-body) #ttsDialog .tts-cache-row {
+    gap: 3px;
+    padding-top: 7px;
+    border-top: 1px solid var(--line);
+  }
+
+  :where(.reader-body) #ttsDialog .tts-cache-stats {
+    font-size: 11px;
+    line-height: 1.35;
+    font-weight: 400;
+  }
+}
+
+/* Reading preferences use a two-column font gallery on phones. */
+
+@media (max-width: 760px) {
+  .reader-body #settingsDialog {
+    width: calc(100vw - 16px);
+    max-width: calc(100vw - 16px);
+  }
+
+  .reader-body #settingsDialog .dialog-panel {
+    padding: 10px 12px;
+    gap: 10px;
+    max-height: calc(100vh - 24px);
+    max-height: calc(100dvh - max(12px, env(safe-area-inset-top)) - max(12px, env(safe-area-inset-bottom)));
+  }
+
+  .reader-body #settingsDialog .dialog-head button {
+    min-height: 32px;
+    padding: 0 10px;
+  }
+
+  .reader-body #settingsDialog .setting-row {
+    gap: 6px;
+  }
+
+  .reader-body #settingsDialog .reading-slider {
+    gap: 12px;
+    padding-bottom: 6px;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .reader-body #settingsDialog .reading-slider input {
+    min-width: 0;
+    height: 28px;
+    margin: 0;
+  }
+
+  .reader-body #settingsDialog .font-picker {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 7px 10px;
+  }
+
+  .reader-body #settingsDialog .font-option {
+    min-height: 42px;
+    padding: 6px 8px;
+    border-radius: 9px;
+    font-size: 16px;
+  }
+
+  .reader-body #settingsDialog .font-option.active {
+    padding-left: 8px;
+    padding-right: 23px;
+  }
+
+  .reader-body #settingsDialog .font-option.active::after {
+    right: 6px;
+  }
+
+  .reader-body #settingsDialog .font-load-tools {
+    min-height: 28px;
+    padding: 2px 0 0;
+    gap: 4px;
+    justify-content: space-between;
+  }
+
+  .reader-body #settingsDialog .font-load-status {
+    font-weight: 400;
+  }
+
+  .reader-body #settingsDialog .font-load-button {
+    min-height: 28px;
+    padding: 3px 6px;
+    flex-shrink: 0;
+  }
+}
