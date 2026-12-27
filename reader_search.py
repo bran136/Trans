@@ -24,14 +24,25 @@ def index_revision(directory):
     return f'{INDEX_VERSION}:{revision(directory)}'
 
 
-def ready(directory):
+def check_index(directory, detail=False):
     path = directory / 'search.sqlite3'
-    if not path.exists():
+    with closing(sqlite3.connect(f'{path.as_uri()}?mode=ro', uri=True, timeout=1)) as db:
+        row = db.execute('SELECT revision,mode FROM metadata').fetchone()
+        if not row or row[0] != index_revision(directory) or row[1] not in ('plain', 'trigram'):
+            return False
+        if detail:
+            # Compile the queries without scanning a potentially very large book.
+            db.execute('SELECT id,chapter,title,text,folded,positions FROM passages LIMIT 0')
+            if row[1] == 'trigram':
+                db.execute('SELECT rowid,folded FROM terms LIMIT 0')
+        return True
+
+
+def ready(directory):
+    if not (directory / 'search.sqlite3').exists():
         return False
     try:
-        with closing(sqlite3.connect(f'{path.as_uri()}?mode=ro', uri=True)) as db:
-            row = db.execute('SELECT revision FROM metadata').fetchone()
-            return bool(row and row[0] == index_revision(directory))
+        return check_index(directory)
     except sqlite3.Error:
         return False
 
@@ -48,23 +59,39 @@ def write_status(path, data):
         temp.unlink(missing_ok=True)
 
 
-def start_index(directory, root, load_book, paragraphs, logger):
-    """Only one index builder per installation, even with multiple workers."""
+class IndexBusy(ValueError):
+    pass
+
+
+def acquire_build_lock(root):
+    """The caller holds the returned file through build, repair or directory swap."""
     lock = (root / 'search-build.lock').open('a+b')
-    os.chmod(lock.name, 0o600)
     try:
+        os.fchmod(lock.fileno(), 0o600)
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return lock
     except BlockingIOError:
         lock.close()
-        return
-    if ready(directory):
-        lock.close()
-        return
-    expected = index_revision(directory)
-    status_path = directory / 'search-status.json'
-    try:
-        write_status(status_path, {'status': 'building', 'completed': 0, 'total': 0})
+        raise IndexBusy("正文搜索索引正在建立，请完成后重试") from None
     except OSError:
+        lock.close()
+        raise
+
+
+def start_index(directory, root, load_book, paragraphs, logger):
+    """Only one index builder per installation, even with multiple workers."""
+    try:
+        lock = acquire_build_lock(root)
+    except IndexBusy:
+        return
+    try:
+        if ready(directory):
+            lock.close()
+            return
+        expected = index_revision(directory)
+        status_path = directory / 'search-status.json'
+        write_status(status_path, {'status': 'building', 'completed': 0, 'total': 0})
+    except (OSError, ValueError):
         lock.close()
         raise
 

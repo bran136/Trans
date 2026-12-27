@@ -1,8 +1,10 @@
 """Exercise archives entirely in temporary libraries, without model or network calls."""
+import base64
 import json
 import fcntl
 from pathlib import Path
 import shutil
+import sqlite3
 import unittest
 from unittest.mock import patch
 import zipfile
@@ -36,6 +38,133 @@ class ReadingBackupTests(unittest.TestCase):
         shutil.copyfile(self.service.root / export["id"] / "backup.zip", self.service.root / job["id"] / "backup.zip")
         self.service.preview(job)
         return job
+
+    def reader_client(self):
+        self.b.app.testing = True
+        self.enterContext(patch.object(self.b, "require_auth", return_value=True))
+        client = self.b.app.test_client()
+        with client.session_transaction() as session:
+            session["csrf_token"] = "x" * 32
+        client.environ_base["HTTP_X_CSRF_TOKEN"] = "x" * 32
+        return client, "/api/books/" + self.book["id"]
+
+    def test_malformed_optional_shelf_info_cannot_block_other_books_or_erase_content(self):
+        client, url = self.reader_client()
+        other = {**self.book, "id": "2" * 32}
+        self.b.write_book_record(other)
+        book = {**self.book, "library": {"cover": "invalid"}}
+        self.b.write_book_record(book)
+        books = client.get("/api/books").json["books"]
+        self.assertEqual({b["id"] for b in books}, {other["id"], book["id"]})
+        self.assertEqual(client.get(url + "/chapters/0").status_code, 200)
+        rows = client.get(url + "/health").json["checks"]
+        self.assertTrue(any(row["problem"] and "封面" in row["label"] for row in rows))
+        self.assertEqual(client.patch(url, json={"library": {"version": ""}}).status_code, 400)
+        self.assertEqual(self.b.read_book_record(book["id"]), book)
+
+    def test_highlights_and_custom_library_round_trip_and_revision_guards(self):
+        client, url = self.reader_client()
+        self.book["chapters"][0]["text"] = "第一📚句。第二句。"
+        self.b.write_book_record(self.book)
+        old = self.archive()
+        library = dict(tags=["小说", "科幻"], favorite=True, pinned=False, version="", status="finished",
+                       cover=base64.b64encode(b"\xff\xd8\xffcover\xff\xd9").decode())
+        self.assertEqual(client.patch(url, json={"library": {**library, "cover": "invalid"}}).status_code, 400)
+        response = client.patch(url, json={"library": library}).json["book"]
+        self.assertNotIn("cover", response["library"])
+        self.assertEqual(client.patch(url, json={"library": library}).status_code, 409)
+        passage = dict(chapter=0, sentence=0, start=2, last=1, end=2, quote="📚句。第二",
+                       content_revision="original-revision")
+        lines = url + "/highlights"
+        self.assertEqual(client.post(lines, json={**passage, "quote": "different"}).status_code, 400)
+        self.assertEqual(client.post(lines, json={**passage, "start": 3}).status_code, 400)
+        for _ in range(2):
+            self.assertEqual(len(client.post(lines, json=passage).json["highlights"]), 1)
+        job = self.archive()
+        self.assertTrue(self.service.public(job)["books"][0]["has_highlights"])
+        self.assertTrue(self.service.public(job)["books"][0]["has_library"])
+        highlight = client.get(lines).json["highlights"][0]
+        self.assertEqual(client.delete(lines, json=highlight).json["highlights"], [])
+        self.service.compare(job)
+        self.service.restore(job, self.book["id"], job["books"][0]["token"], True, ["reading"])
+        restored = client.get(lines).json
+        self.assertNotEqual(restored["content_revision"], passage["content_revision"])
+        self.assertEqual(restored["highlights"], [{**highlight, "content_revision": restored["content_revision"]}])
+        self.assertEqual(client.delete(lines, json=highlight).status_code, 409)
+        self.service.compare(old)
+        self.service.restore(old, self.book["id"], old["books"][0]["token"], True, ["reading"])
+        preserved = client.get(lines).json
+        self.assertEqual(preserved["highlights"][0]["quote"], passage["quote"])
+        self.assertEqual(preserved["highlights"][0]["content_revision"], preserved["content_revision"])
+        summary = self.b.read_book_summary(self.book["id"])
+        self.assertEqual(summary["library"]["tags"], library["tags"])
+        self.assertEqual(client.get(summary["cover_url"]).data, base64.b64decode(library["cover"]))
+
+    def test_health_distinguishes_old_progress_from_corrupt_search_and_truncated_audio(self):
+        client, url = self.reader_client()
+        directory = self.b.book_dir(self.book["id"])
+        self.b.write_json_atomic(directory / "progress.json", {"content_revision": "old", "progress": {"chapter": 9}})
+        (directory / "search-revision").write_text(self.book["content_revision"])
+        db = sqlite3.connect(directory / "search.sqlite3")
+        db.execute("CREATE TABLE metadata(revision TEXT, mode TEXT)")
+        db.execute("INSERT INTO metadata VALUES (?, 'plain')", (self.b.reader_search.index_revision(directory),))
+        db.commit()
+        db.close()
+        row = self.add_audio()
+        audio = self.b.tts_cache_path(row["cache_key"], "m4a")
+        self.assertFalse(any(c["problem"] for c in client.get(url + "/health").json["checks"]))
+        audio.write_bytes(b"short")
+        result = client.get(url + "/health?detail=1").json
+        self.assertEqual([c["label"] for c in result["checks"] if c["problem"]], ["正文索引", "固定音频"])
+        with patch.object(self.b.reader_search, "check_index", side_effect=sqlite3.OperationalError("database is locked")):
+            self.assertEqual(client.post(url + "/health", json={"token": result["token"]}).status_code, 409)
+        self.assertTrue((directory / "search.sqlite3").exists())
+        after = client.post(url + "/health", json={"token": result["token"]}).json
+        self.assertEqual([c["label"] for c in after["checks"] if c["problem"]], ["固定音频"])
+        self.assertEqual(audio.read_bytes(), b"short")
+        self.assertIsNone(after["token"])
+
+    def test_health_rechecks_and_never_repairs_personal_records(self):
+        client, url = self.reader_client()
+        directory = self.b.book_dir(self.book["id"])
+        health = url + "/health?detail=1"
+        # A missing revision marker must also be repairable without an index.
+        plan = client.get(health).json
+        self.assertEqual([r["code"] for r in plan["checks"] if r["problem"]], ["search"])
+        self.assertFalse(any(r["problem"] for r in client.post(health, json={"token": plan["token"]}).json["checks"]))
+        note = directory / "note.json"
+        note.write_bytes(b"bad personal data")
+        search = directory / "search.sqlite3"
+        search.write_bytes(b"bad search")
+        counts = self.b.book_tts_sentence_index_path(self.book["id"])
+        counts.write_text("[]")
+        self.b.save_book_index([])
+        result = client.get(health).json
+        checks = result["checks"]
+        self.assertEqual([c["label"] for c in checks if c["problem"]], ["书架索引", "随手记", "正文索引", "听书句数索引"])
+        plan = dict(token="stale")
+        self.assertEqual(client.post(health, json=plan).status_code, 409)
+        self.assertTrue(search.exists() and counts.exists())
+        plan["token"] = result["token"]
+        with patch.object(self.b, "active_tts_offline_job_for_book", return_value={"status": "running"}):
+            self.assertEqual(client.post(health, json=plan).status_code, 409)
+        source = directory / "source.txt"
+        source.rename(directory / "missing")
+        self.assertEqual(client.post(health, json=plan).status_code, 409)
+        self.assertTrue(search.exists() and counts.exists())
+        (directory / "missing").rename(source)
+        after = client.post(health, json=plan).json
+        self.assertEqual([c["label"] for c in after["checks"] if c["problem"]], ["随手记"])
+        self.assertFalse(search.exists() or counts.exists())
+        self.assertEqual(note.read_bytes(), b"bad personal data")
+        self.assertEqual((directory / "source.txt").read_text(), "第一句。第二句。")
+        self.assertEqual(self.b.read_book_record(self.book["id"]), self.book)
+        with patch.object(self.b.reader_search.threading.Thread, "start", lambda thread: thread.run()):
+            self.assertEqual(client.post(url + "/search-index").status_code, 202)
+        self.assertTrue(client.get(url + "/search?q=第二句").json["results"])
+        counts.write_bytes(b"\xff")
+        self.assertEqual(self.b.ensure_tts_sentence_counts(self.book, {}, notify_statistics=False)[1], {0: 2})
+        self.assertEqual([r["label"] for r in client.get(health).json["checks"] if r["problem"]], ["随手记"])
 
     def test_preview_changes_nothing_and_light_archive_excludes_private_and_derived_data(self):
         before = self.b.book_record_path(self.book["id"]).read_bytes()
@@ -73,6 +202,9 @@ class ReadingBackupTests(unittest.TestCase):
         self.assertFalse((directory / "search-index.sqlite3").exists())
         self.assertEqual(self.b.reader_search.revision(directory), restored["content_revision"])
         self.assertEqual((directory / ".text-edit.lock").stat().st_ino, before_inode)
+        self.assertEqual(self.b.book_summary(restored)["audio_revision"], "original-revision")
+        self.b.invalidate_book_search(restored)
+        self.assertEqual(self.b.book_summary(restored)["audio_revision"], restored["content_revision"])
 
     def test_note_is_per_book_and_restore_checks_concurrent_edits(self):
         self.b.app.testing = True
@@ -323,16 +455,47 @@ class ReadingBackupTests(unittest.TestCase):
                             self.assertNotIn(excluded, names)
                     self.assertEqual(job['books'][0]['items'], [item])
 
+    def test_partial_restore_does_not_parse_or_rewrite_unselected_bookmarks(self):
+        directory = self.b.book_dir(self.book["id"])
+        marks = directory / "bookmarks.json"
+        marks.write_bytes(b"damaged, still recoverable")
+        inode = marks.stat().st_ino
+        job = self.selected_archive(["txt_backup"])
+        self.service.restore(job, self.book["id"], job["books"][0]["token"], True, ["txt_backup"])
+        self.assertEqual(marks.stat().st_ino, inode)
+        self.assertEqual(marks.read_bytes(), b"damaged, still recoverable")
+
+    def test_health_and_backup_agree_on_current_and_stale_bookmarks(self):
+        client, url = self.reader_client()
+        directory = self.b.book_dir(self.book["id"])
+        marks = directory / "bookmarks.json"
+        for revision, invalid in (("old", False), (self.book["content_revision"], True)):
+            self.b.write_json_atomic(marks, [{"id": "mark", "chapter": 3, "sentence": 1,
+                                              "quote": "摘录", "content_revision": revision}])
+            rows = client.get(url + "/health?detail=1").json["checks"]
+            self.assertEqual(next(row["problem"] for row in rows if row["label"] == "书签"), invalid)
+            if invalid:
+                with self.assertRaisesRegex(ValueError, "书签"):
+                    self.selected_archive(["reading"])
+            else:
+                self.selected_archive(["reading"])
+
     def test_partial_restore_preserves_unselected_items(self):
         row = self.add_audio()
         job = self.selected_archive(['txt_backup'])
         directory = self.b.book_dir(self.book['id'])
         (directory / '.source-before-edit').write_text('新的原文备份')
+        counts = self.b.book_tts_sentence_index_path(self.book["id"])
+        counts.write_text('{"chapters":{}}')
+        search = directory / 'search.sqlite3'
+        search.write_bytes(b'index')
+        inodes = [path.stat().st_ino for path in (counts, search)]
         self.service.compare(job)
         original = self.b.read_book_record(self.book['id'])
         self.service.restore(job, self.book['id'], job['books'][0]['token'], True, ['txt_backup'])
         self.assertEqual((directory / '.source-before-edit').read_text(), '修改前原文')
         self.assertEqual(self.b.read_book_record(self.book['id']), original)
+        self.assertEqual([path.stat().st_ino for path in (counts, search)], inodes)
         self.assertEqual(self.service.current_refs(self.book['id'])[0]['cache_key'], row['cache_key'])
         self.assertEqual((directory / 'source.txt').read_text(), '第一句。第二句。')
 
@@ -415,6 +578,7 @@ class ReadingBackupTests(unittest.TestCase):
         current = self.b.read_book_record(self.book['id'])
         marks = json.loads((directory / 'bookmarks.json').read_text())
         self.assertNotEqual(current['content_revision'], marks[0]['content_revision'])
+        self.assertEqual(self.b.book_summary(current)['audio_revision'], current['content_revision'])
         self.assertEqual(marks[0]['quote'], '第二句。')
         self.assertEqual(self.service.current_refs(self.book['id']), [])
         self.assertTrue(self.b.tts_cache_path(row['cache_key'], 'm4a').exists())

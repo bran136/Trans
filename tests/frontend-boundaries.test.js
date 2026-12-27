@@ -570,7 +570,11 @@ test('book notes debounce edits, detect lost acknowledgements and release delete
     return node;
   };
   const window = $('window');
+  const stored = new Map();
+  $('document').body = { dataset: { draftScope: 'login' } };
   const context = vm.createContext({ $, ...timers, AbortController, window, document: $('document'),
+    localStorage: { getItem: key => stored.get(key) ?? null, setItem: (key, value) => stored.set(key, value),
+      removeItem: key => stored.delete(key) },
     readerState: { currentBookId: 'book', displayedBookId: 'book' },
     readerPages: { preservePosition: change => change() }, MutationObserver: class { observe() {} },
     api: async (path, options) => {
@@ -596,6 +600,7 @@ test('book notes debounce edits, detect lost acknowledgements and release delete
   assert.equal(timers.timers.size, 0);
   field.listeners.compositionend();
   input('草稿');
+  assert.deepEqual(JSON.parse(stored.get('readerDraft:login:book')), { text: '草稿', revision: 'v1' });
   assert.equal(requests.length, 0);
   fire();
   assert.equal(requests[0].text, '草稿');
@@ -618,9 +623,38 @@ test('book notes debounce edits, detect lost acknowledgements and release delete
   input('继续编辑');
   assert.equal(timers.timers.size, 1);
   notes.discard('book');
+  assert.equal(stored.size, 0);
   assert.equal(timers.timers.size, 0);
   assert.equal($('bookNotePanel').hidden, true);
   window.listeners.beforeunload({ preventDefault: () => assert.fail('deleted draft retained') });
+  stored.set('readerDraft:login:book', JSON.stringify({ text: '断网时编辑', revision: 'older' }));
+  $('bookNoteBtn').listeners.click();
+  await settle();
+  assert.equal(field.value, '断网时编辑');
+  assert.equal($('remoteNote').value, 'original');
+  assert.equal($('noteConflict').hidden, false);
+  assert.equal(timers.timers.size, 0);
+  assert.equal(requests.length, 2);
+  notes.discard('book');
+  // Another tab is still typing while this tab is about to auto-save the recovered copy.
+  stored.set('readerDraft:login:book', JSON.stringify({ text: '旧草稿', revision: 'v1' }));
+  $('bookNoteBtn').listeners.click();
+  await settle();
+  stored.set('readerDraft:login:book', JSON.stringify({ text: '其他页面继续写', revision: 'v1' }));
+  fire();
+  await settle();
+  assert.equal(requests.length, 2);
+  assert.equal(JSON.parse(stored.get('readerDraft:login:book')).text, '其他页面继续写');
+  $('closeBookNote').listeners.click();
+  stored.set('readerDraft:login:book', JSON.stringify({ text: '重新连接', revision: 'v1' }));
+  context.api = async (path, options) => options.body ? { text: '重新连接', revision: 'v2' } : { text: 'original', revision: 'v1' };
+  $('bookNoteBtn').listeners.click();
+  await settle();
+  assert.equal(field.value, '重新连接');
+  fire();
+  await settle();
+  assert.equal(stored.size, 0);
+  assert.equal($('bookNoteStatus').textContent, '已保存');
 });
 
 test('inline notes preserve Markdown offsets and only link explicit web addresses', () => {

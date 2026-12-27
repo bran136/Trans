@@ -790,7 +790,8 @@ a,
 }
 
 .reader-paragraph {
-  margin: 0 0 1.22em;
+  margin: 0 0 var(--reader-paragraph-spacing, 1.22em);
+  font-weight: var(--reader-font-weight, 400);
 }
 
 .reader-figure {
@@ -806,27 +807,27 @@ a,
 }
 
 .reader-sentence {
-  border-radius: 6px;
   cursor: pointer;
   touch-action: manipulation;
   -webkit-tap-highlight-color: transparent;
-  transition: background 0.16s ease, box-shadow 0.16s ease;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
 }
 
 @media (hover: hover) and (pointer: fine) {
   .reader-sentence:hover {
-    background: rgba(var(--accent-rgb), 0.1);
+    --sentence-tint: rgba(var(--neutral-rgb), .07);
   }
 }
 
-.reader-sentence.active {
-  background: rgba(var(--accent-rgb), 0.2);
-  box-shadow: 0 0 0 2px rgba(var(--accent-rgb), 0.16);
+/* Keep a gap between inline fragments even with tall CJK fonts at 1.3 line height. */
+.reader-sentence.active { --sentence-tint: rgba(206, 155, 57, .16); }
+.theme-dark .reader-sentence.active { --sentence-tint: rgba(241, 199, 116, .19); }
+.reader-sentence:is(.active, :hover) {
+  background: linear-gradient(var(--sentence-tint, transparent) 0 0) 0 55% / 100% 1.02em no-repeat;
 }
-
-.theme-dark .reader-sentence.active {
-  background-color: rgba(var(--accent-rgb), 0.35);
-}
+#bookFlow ::selection { background-color: rgba(var(--success-rgb), .24); }
+.theme-dark #bookFlow ::selection { background-color: rgba(var(--success-rgb), .32); }
 
 .reader-dialog {
   width: min(420px, calc(100vw - 24px));
@@ -1339,6 +1340,19 @@ body > .action-confirm-overlay {
 
 .setting-row input {
   width: 100%;
+}
+
+#settingsDialog .reading-slider {
+  grid-template-columns: 8em minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+  min-height: 28px;
+}
+
+#settingsDialog .reading-slider span span {
+  margin-left: 6px;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
 }
 
 .settings-section-head {
@@ -2826,17 +2840,9 @@ body > .action-confirm-overlay {
   }
 
   .reader-body #settingsDialog .reading-slider {
-    grid-template-columns: 7em minmax(0, 1fr);
-    align-items: center;
     gap: 12px;
     padding-bottom: 6px;
     border-bottom: 1px solid var(--line);
-  }
-
-  .reader-body #settingsDialog .reading-slider span span {
-    margin-left: 6px;
-    color: var(--ink);
-    font-variant-numeric: tabular-nums;
   }
 
   .reader-body #settingsDialog .reading-slider input {
@@ -2907,11 +2913,13 @@ body > .action-confirm-overlay {
   padding-inline-start: .85em;
   border-inline-start: 2px solid rgba(var(--accent-rgb), .35);
 }
-.book-content .epub-quote + .epub-quote { margin-top: -.8em; }
+.book-content .epub-quote + .epub-quote {
+  margin-top: max(-.8em, calc(0em - var(--reader-paragraph-spacing, 1.22em)));
+}
 .book-content .epub-caption { text-align: center; font-size: .86em; color: var(--muted); }
 .book-content .epub-color { color: color-mix(in srgb, var(--epub-color) 74%, var(--ink)); }
 .theme-dark .book-content .epub-color { color: color-mix(in srgb, var(--epub-color) 49%, var(--ink)); }
-.book-content .epub-bold { font-weight: 700; }
+.book-content .epub-bold { font-weight: max(700, calc(var(--reader-font-weight, 400) + 200)); }
 .book-content .epub-italic { font-style: italic; }
 .book-content .epub-underline { text-decoration: underline; }
 .book-content .epub-strike { text-decoration: line-through; }

@@ -217,12 +217,35 @@ const ReaderAudio = (() => {
       await this.wait(this.buffer, "updateend", () => this.buffer.appendBuffer(data.fragment));
       const offset = this.ticks / RATE;
       this.fragments = this.fragments.filter((item) => item.end >= cutoff);
-      this.fragments.push({ start: offset, end: offset + data.duration, data: data.fragment });
       this.ticks += data.ticks;
+      // Derive adjacent boundaries from the same integer sample count. Adding
+      // seconds can put the previous end just beyond the next fragment start.
+      const end = this.ticks / RATE;
+      this.fragments.push({ start: offset, end, data: data.fragment });
       this.sequence += 1;
-      return { offset, duration: data.duration, position: data.mapTime };
+      return { offset, end, duration: data.duration, position: data.mapTime };
+    }
+    // Keep prebuffered chapters in memory for cancellation, but remove them
+    // from the native playback buffer so a suspended tab also stops at the cut.
+    async limitChapter(end) {
+      const ranges = this.buffer.buffered;
+      if (ranges.length && ranges.end(ranges.length - 1) > end + .001) {
+        await this.wait(this.buffer, "updateend", () => this.buffer.remove(end, Infinity));
+        this.trimmed = true;
+      }
+      this.chapterEnd = end;
+      this.end();
+    }
+    cancelChapterLimit() {
+      // Undo our own cut right away, even when it is beyond the usual 15s
+      // eviction window. The browser may suspend scripts before we get there.
+      if (this.trimmed) this.restoreFrom = this.chapterEnd;
+      this.chapterEnd = undefined;
+      this.trimmed = false;
     }
     missing(fragment, ahead = 15) {
+      if (fragment.start >= this.chapterEnd) return false;
+      if (fragment.start >= this.restoreFrom) ahead = Infinity;
       const start = Math.max(fragment.start, this.audio.currentTime);
       const end = Math.min(fragment.end, this.audio.currentTime + ahead);
       if (end <= start + 0.02) return false;
@@ -243,6 +266,7 @@ const ReaderAudio = (() => {
           await this.wait(this.buffer, "updateend", () => this.buffer.appendBuffer(fragment.data));
         }
       }
+      this.restoreFrom = undefined;
     }
     end() {
       if (this.media.readyState === "open" && !this.buffer.updating

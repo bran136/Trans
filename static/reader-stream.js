@@ -74,9 +74,14 @@ class ReaderPackSource {
       bookId: stream.bookId, chapterIndex: chapter, profileKey: stream.profile,
     }), blob, source: local ? "local" : "server" };
   }
+  pastLimit(chapter = this.chapter) {
+    return readerState.sleepChapter != null && chapter > readerState.sleepChapter;
+  }
   async next() {
     while (this.chapter < this.stream.chapterCount && streamIsCurrent(this.stream)) {
+      if (this.pastLimit()) return null;
       const data = await this.chapterData(this.chapter);
+      if (this.pastLimit()) return null;
       const text = chapterSentenceTextMap(data.chapter);
       const index = [...text.keys()].find((i) => i >= this.index && hasReadableText(text.get(i)));
       if (index === undefined) { this.chapter += 1; this.index = 0; continue; }
@@ -93,7 +98,7 @@ class ReaderPackSource {
         if (chapter < this.chapter || chapter === this.chapter && index < this.index) this.pending.delete(key);
       }
       // Two nearby packs in flight, independent of the source. No chapter-wide download.
-      if (!readerState.paused && !readerState.sleepPausePending) {
+      if (!readerState.paused && !readerState.sleepPausePending && !this.pastLimit()) {
         for (const [distance, next] of pack.nextStartSentenceIndexes.slice(0, 2).entries()) {
           this.request(this.chapter, next, text, distance + 1);
         }
@@ -121,17 +126,28 @@ function closeContinuousListening() {
   stream.source?.chapters.clear();
 }
 
+function playbackSegmentAtTime(segments, currentTime, leadSeconds = 0.02) {
+  if (!segments.length) return null;
+  let active = segments[0];
+  for (const segment of segments) {
+    if (currentTime + leadSeconds < segment.start) break;
+    active = segment;
+  }
+  return active;
+}
+
 function syncStreamSentence(stream, segmentOverride = null) {
   if (!streamIsCurrent(stream)) return Promise.resolve();
   if (stream.syncing) return stream.syncing;
   const task = (async () => {
     const segment = segmentOverride || playbackSegmentAtTime(stream.sentences, readerState.ttsAudio.currentTime);
-    if (!segment) return;
+    // The normal 20 ms text lead must never select a trimmed chapter.
+    if (!segment || stream.source.pastLimit(segment.chapterIndex)) return;
     try {
       let changedChapter = false;
       if (segment.chapterIndex !== readerState.currentChapter) {
         const data = await stream.source.chapterData(segment.chapterIndex);
-        if (!streamIsCurrent(stream)) return;
+        if (!streamIsCurrent(stream) || stream.source.pastLimit(segment.chapterIndex)) return;
         readerState.currentBook = data.book;
         readerState.currentChapter = data.chapter.index;
         syncChapterSelection();
@@ -168,19 +184,53 @@ async function appendListeningPack(stream, pack) {
     .map((item) => ({ chapterIndex: pack.chapterIndex, index: item.index,
       start: offset + timing.position(item.start), end: offset + timing.position(item.end) }));
   if (first) stream.initial = sentences[0].start;
+  // Pack boundaries are exact media timestamps. Sentence ends may omit padding.
+  sentences[sentences.length - 1].packEnd = timing.end;
   stream.sentences.push(...sentences);
-  stream.end = timing.offset + timing.duration;
+  stream.end = timing.end;
   readerState.ttsPlaybackSegments = stream.sentences;
   recordPlaybackEvent("buffer_ready");
 }
 
+function chapterStopTarget(stream) {
+  if (readerState.sleepChapter == null || !(stream.done || stream.source.pastLimit())) return null;
+  for (let i = stream.sentences.length - 1; i >= 0; i--) {
+    if (stream.sentences[i].chapterIndex === readerState.sleepChapter) return stream.sentences[i];
+  }
+  return null;
+}
+
+// Wake a pump waiting on a later chapter without losing its in-flight pack.
+// Cancelling the timer consumes that same promise, with no duplicate request.
+async function nextListeningPack(stream) {
+  stream.nextPack ??= stream.source.next();
+  try {
+    const pack = await Promise.race([stream.nextPack, new Promise(resolve => { stream.checkLimit = resolve; })]);
+    if (!chapterStopTarget(stream) && pack !== undefined) stream.nextPack = null;
+    return pack;
+  } catch (error) {
+    stream.nextPack = null;
+    if (!chapterStopTarget(stream)) throw error;
+    return null;
+  } finally {
+    stream.checkLimit = null;
+  }
+}
+
 function pumpContinuousListening(stream = readerState.ttsStream) {
-  if (!stream || !streamIsCurrent(stream) || !stream.started || !stream.timeline || stream.pumping) return;
+  if (!stream || !streamIsCurrent(stream) || !stream.started || !stream.timeline) return;
+  if (stream.pumping) {
+    if (stream.checkLimit && chapterStopTarget(stream)) stream.checkLimit();
+    return;
+  }
   if (readerState.paused || readerState.sleepPausePending) return;
+  if (readerState.sleepChapter == null && stream.timeline.chapterEnd != null) stream.timeline.cancelChapterLimit();
+  const limit = chapterStopTarget(stream);
   const repair = stream.timeline.needsRepair();
-  if (stream.done && !repair) { stream.timeline.end(); return; }
-  if (stream.timeline.media.streaming === false && !repair) return;
-  if (Date.now() < stream.retryAt) {
+  if (limit && stream.timeline.chapterEnd === limit.packEnd && !repair) { stream.timeline.end(); return; }
+  if (!limit && stream.done && !repair) { stream.timeline.end(); return; }
+  if (stream.timeline.media.streaming === false && !repair && !limit) return;
+  if (!limit && Date.now() < stream.retryAt) {
     window.clearTimeout(stream.pumpTimer);
     stream.pumpTimer = window.setTimeout(() => pumpContinuousListening(stream), Math.min(2147483647, stream.retryAt - Date.now()));
     return;
@@ -189,17 +239,33 @@ function pumpContinuousListening(stream = readerState.ttsStream) {
   const task = (async () => {
     await stream.timeline.repair();
     if (!streamIsCurrent(stream)) return;
+    const stop = chapterStopTarget(stream);
+    if (stop) { await stream.timeline.limitChapter(stop.packEnd); return; }
     if (stream.done) { stream.timeline.end(); return; }
     while (streamIsCurrent(stream) && !readerState.paused && !readerState.sleepPausePending) {
       if (readerState.sleepDeadline && Date.now() >= readerState.sleepDeadline) { armSleepPause(); break; }
+      // A timer may be set during a SourceBuffer append, before the next fetch.
+      const cut = chapterStopTarget(stream);
+      if (cut) { await stream.timeline.limitChapter(cut.packEnd); break; }
       if (stream.timeline.media.streaming === false) break;
       const rate = Math.max(0.8, audio.playbackRate || 1);
       const target = Math.min(120, Math.max(60, stream.prepareMs / 1000 * 3));
       const goal = readerState.sleepDeadline ? Math.min(target, Math.max(10, (readerState.sleepDeadline - Date.now()) / 1000 + 10)) : target;
       if ((stream.end - audio.currentTime) / rate >= goal) break;
-      const pack = await stream.source.next();
+      const pack = await nextListeningPack(stream);
       if (!streamIsCurrent(stream)) return;
-      if (!pack) { stream.done = true; stream.timeline.end(); break; }
+      const boundary = chapterStopTarget(stream);
+      if (boundary) {
+        await stream.timeline.limitChapter(boundary.packEnd);
+        break;
+      }
+      if (pack === undefined) continue;
+      if (!pack) {
+        if (stream.source.chapter < stream.chapterCount) continue; // cancelled during next()
+        stream.done = true;
+        stream.timeline.end();
+        break;
+      }
       try { await appendListeningPack(stream, pack); }
       catch (error) { failContinuousListening(stream, error); return; }
       stream.sentences = stream.sentences.filter((item) => item.end >= audio.currentTime - 30);
@@ -223,6 +289,10 @@ function pumpContinuousListening(stream = readerState.ttsStream) {
     if (stream.end - audio.currentTime < 0.5) setListenStatus(error.message);
   }).finally(() => {
     stream.pumping = null;
+    if (streamIsCurrent(stream) && stream.timeline.chapterEnd != null && readerState.sleepChapter == null) {
+      pumpContinuousListening(stream);
+      return;
+    }
     if (streamIsCurrent(stream) && !stream.done && !readerState.paused && !readerState.sleepPausePending
       && stream.timeline.media.streaming !== false) {
       window.clearTimeout(stream.pumpTimer);
@@ -274,12 +344,19 @@ function bindListeningEvents(stream, audio) {
     if (readerState.sleepPausePending && target && audio.currentTime >= target.time - 0.03) {
       finishListeningSleep(stream, target); return;
     }
+    const boundary = chapterStopTarget(stream);
+    if (boundary && audio.currentTime >= boundary.packEnd) {
+      finishListeningSleep(stream, boundary);
+      return;
+    }
     syncStreamSentence(stream);
     pumpContinuousListening();
     startSleepFadeIfNeeded(audio, target?.time);
   };
   audio.onended = async () => {
     if (!streamIsCurrent(stream)) return;
+    const target = chapterStopTarget(stream);
+    if (target) { await finishListeningSleep(stream, target); return; }
     recordPlaybackEvent("ended");
     try {
       if (!stream.done) throw new Error("音频流已中断，请点击继续重试");

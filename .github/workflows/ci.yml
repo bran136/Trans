@@ -37,7 +37,7 @@ jobs:
         run: python -m pip install -r requirements.txt
 
       - name: Compile Python source
-        run: python -m py_compile app.py reader_search.py reader_epub.py reader_pdf.py reader_backup.py backup_settings.py backup_crypto.py pdf_translation.py scripts/migrate_wav_cache_to_m4a.py
+        run: python -m py_compile app.py reader_search.py reader_epub.py reader_pdf.py reader_backup.py reader_records.py reader_annotations.py reader_health.py backup_settings.py backup_crypto.py pdf_translation.py scripts/migrate_wav_cache_to_m4a.py
 
       - name: Check frontend syntax
         run: |

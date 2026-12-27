@@ -47,6 +47,7 @@ const readerState = {
   sleepBoundaryTimerId: null,
   sleepFadeTimerId: null,
   sleepDeadline: 0,
+  sleepChapter: null,
   sleepPausePending: false,
   sleepFadeStarted: false,
   sleepPauseTarget: null,
@@ -1268,18 +1269,18 @@ function renderBookList(list) {
     list.innerHTML = '<div class="book-item"><strong>暂无书籍</strong><span>导入 TXT、EPUB 或 PDF</span></div>';
     return;
   }
-  const shelfBooks = filterLibraryBooks(recentlyOpenedBooks(), "shelfSearch");
-  $("bookCount").textContent = $("shelfSearch").value.trim() ? `${shelfBooks.length} / ${readerState.books.length} 本` : `${readerState.books.length} 本`;
+  const shelfBooks = readerLibrary.filter(filterLibraryBooks(recentlyOpenedBooks(), "shelfSearch"));
+  $("bookCount").textContent = shelfBooks.length !== readerState.books.length ? `${shelfBooks.length} / ${readerState.books.length} 本` : `${readerState.books.length} 本`;
   if (!shelfBooks.length) list.innerHTML = '<div class="manage-empty">没有匹配的书籍</div>';
   shelfBooks.forEach((book) => {
     const button = document.createElement("button");
     button.className = `book-item ${book.id === readerState.currentBookId ? "active" : ""}`;
     button.type = "button";
     button.innerHTML = `
-      ${book.cover_url ? `<span class="book-cover" style="background-image: url('${escapeAttribute(book.cover_url)}')"></span>` : ""}
       <strong>${escapeHtml(book.title)}</strong>
       <span>${escapeHtml(formatBookAuthor(book))} · ${formatProgress(book)}</span>
     `;
+    readerLibrary.decorate(button, book);
     button.addEventListener("click", async () => {
       await openBook(book.id, book.progress?.chapter || 0, book.progress?.sentence || 0);
     });
@@ -1610,8 +1611,10 @@ function renderStatistics() {
     item.querySelector(".statistics-audio").addEventListener("click", () => {
       openOfflineCacheManager(book, "statisticsDialog");
     });
+    readerHealth.attach(item, book);
     list.appendChild(item);
   });
+  readerHealth.sync(books);
   list.scrollTop = scrollTop;
 }
 
@@ -1934,6 +1937,7 @@ function showBookMetadataMessage(text, type = "") {
 
 function openBookMetadataEditor(book) {
   readerState.metadataEditBookId = book.id;
+  readerLibrary.edit(book);
   $("editTxtLink").hidden = book.format !== "txt";
   $("editTxtLink").href = `/reader/books/${encodeURIComponent(book.id)}/edit`;
   $("bookTitleInput").value = book.title || "";
@@ -1952,12 +1956,13 @@ async function saveBookMetadata(event) {
     return;
   }
   const trimmedAuthor = $("bookAuthorInput").value.trim();
-  $("saveBookMetadataBtn").disabled = true;
+  const session = readerLibrary.session();
+  readerLibrary.saving(true);
   showBookMetadataMessage("正在保存…", "pending");
   try {
     const data = await api(`/api/books/${bookId}`, {
       method: "PATCH",
-      body: JSON.stringify({ title: trimmedTitle, author: trimmedAuthor }),
+      body: JSON.stringify(readerLibrary.payload(trimmedTitle, trimmedAuthor)),
     });
     readerState.books = readerState.books.map((item) => (item.id === bookId ? data.book : item));
     if (readerState.currentBookId === bookId && readerState.currentBook) {
@@ -1966,13 +1971,15 @@ async function saveBookMetadata(event) {
       setStatus(data.book.title);
     }
     renderBooks();
+    if (session !== readerLibrary.session()) return;
+    readerLibrary.edit(data.book);
     $("bookTitleInput").value = data.book.title || "";
     $("bookAuthorInput").value = data.book.author || "";
     showBookMetadataMessage("书籍信息已保存", "success");
   } catch (error) {
-    showBookMetadataMessage(error.message, "error");
+    if (session === readerLibrary.session()) showBookMetadataMessage(error.message, "error");
   } finally {
-    $("saveBookMetadataBtn").disabled = false;
+    if (session === readerLibrary.session()) readerLibrary.saving(false);
   }
 }
 
@@ -2274,11 +2281,12 @@ async function openBook(bookId, chapter = 0, sentence = 0, addHistory = true, la
   }
   if (data.book.content_revision) {
     const key = `readerContentRevision:${bookId}`;
+    const audioRevision = data.book.audio_revision ?? data.book.content_revision;
     try {
-      if (window.localStorage.getItem(key) !== data.book.content_revision) {
+      if ((window.localStorage.getItem(key) ?? "") !== audioRevision) {
         if (readerState.offlineDownloadController?.bookId === bookId) readerState.offlineDownloadController.controller.abort();
         await deleteLocalOfflineBook(bookId);
-        window.localStorage.setItem(key, data.book.content_revision);
+        window.localStorage.setItem(key, audioRevision);
       }
     } catch {
       // Keep the old revision so temporary storage failures are retried.
@@ -2350,6 +2358,7 @@ function showShelfView() {
   $("shelfView").hidden = false;
   readerState.currentBookId = "";
   readerState.currentBook = null;
+  $("underlineSelection").hidden = true;
   renderBooks();
   syncReaderNavigation(false);
   setStatus("本地书架");
@@ -2429,8 +2438,9 @@ async function loadChapter(chapterIndex, sentenceIndex = 0, expectedRevision = n
   });
   if (!isCurrent()) return false;
   if (expectedRevision !== null && data.book.content_revision !== expectedRevision) {
-    throw new Error("正文已更新，书签位置需要重新确认");
+    throw new Error("正文已更新，位置需要重新确认");
   }
+  if (readerState.sleepChapter != null && readerState.sleepChapter !== data.chapter.index) clearSleepTimer();
   readerState.currentBook = data.book;
   readerState.currentChapter = data.chapter.index;
   readerState.currentSentence = sentenceIndex;
@@ -2562,6 +2572,8 @@ function renderChapter(chapter) {
     content.textContent = "本章没有可阅读文本";
   }
   readerState.sentenceElements = [...content.querySelectorAll(".reader-sentence")];
+  readerHighlights.chapter();
+  readerPictures.prepare(content);
   readerState.sentenceOffsets = [0];
   for (const sentence of readerState.sentences) {
     readerState.sentenceOffsets.push(readerState.sentenceOffsets[readerState.sentenceOffsets.length - 1] + sentence.text.length);
@@ -2573,6 +2585,13 @@ function handleSentenceTap(event, index) {
   const now = Date.now();
   const sameSentence = readerState.lastSentenceTapIndex === normalizedIndex;
   const isDoubleTap = sameSentence && now - readerState.lastSentenceTapAt <= 460;
+  // Desktop browsers select a word on the second click. Keep the original
+  // double-click shortcut, but never start playback from an ordinary drag.
+  const selection = getSelection();
+  if (selection && !selection.isCollapsed) {
+    if (!isDoubleTap || event.detail !== 2) return;
+    selection.removeAllRanges();
+  }
   readerState.lastSentenceTapIndex = normalizedIndex;
   readerState.lastSentenceTapAt = now;
   if (isDoubleTap) {
@@ -2951,6 +2970,11 @@ function formatCountdown(ms) {
 function updateSleepTimerButton() {
   const button = $("sleepTimerBtn");
   if (!button) return;
+  if (readerState.sleepChapter != null) {
+    button.textContent = "本章后停";
+    button.classList.add("active");
+    return;
+  }
   if (readerState.sleepPausePending) {
     button.textContent = "本句后停";
     button.classList.add("active");
@@ -2965,7 +2989,8 @@ function updateSleepTimerButton() {
   button.classList.remove("active");
 }
 
-function clearSleepTimer(resetInput = false) {
+function clearSleepTimer(resetInput = false, chapter = null) {
+  readerState.sleepChapter = chapter;
   window.clearTimeout(readerState.sleepTimerId);
   window.clearInterval(readerState.sleepCountdownId);
   window.clearTimeout(readerState.sleepBoundaryTimerId);
@@ -3061,6 +3086,7 @@ function finishSleepPause(index) {
   const finishedChapter = readerState.currentChapter;
   const currentBookId = readerState.currentBookId;
   const nextIndex = nextReadableSentenceIndex(Number(index) + 1);
+  if (readerState.sleepChapter != null && finishedChapter + 1 === readerState.chapters.length) readerState.chapterComplete = true;
   if (nextIndex >= 0) highlightSentence(nextIndex, false);
   saveProgressSoon();
   stopListening(false);
@@ -3217,16 +3243,6 @@ async function fetchPackBlob(url, signal) {
   }
 }
 
-function playbackSegmentAtTime(segments, currentTime) {
-  if (!segments.length) return null;
-  let active = segments[0];
-  for (const segment of segments) {
-    if (currentTime + 0.02 < segment.start) break;
-    active = segment;
-  }
-  return active;
-}
-
 function scheduleSleepBoundaryPause() {
   window.clearTimeout(readerState.sleepBoundaryTimerId);
   readerState.sleepBoundaryTimerId = null;
@@ -3315,6 +3331,11 @@ async function startListeningFrom(index = readerState.currentSentence) {
   try {
     const first = nextReadableSentenceIndex(index);
     if (first < 0) {
+      if (readerState.sleepChapter != null) {
+        stopListening(false);
+        setListenStatus("本章已无可朗读文本");
+        return;
+      }
       if (readerState.currentChapter + 1 < readerState.chapters.length) {
         const loaded = await loadChapter(readerState.currentChapter + 1, 0);
         if (loaded && token === readerState.ttsToken && readerState.reading) await startListeningFrom(0);
@@ -3387,25 +3408,6 @@ async function moveChapter(delta, lastPage = false) {
   if (!await loadChapter(next, 0)) return;
   if (lastPage && readerPages.enabled()) readerPages.last();
   if (shouldResume) await startListeningFrom(readerState.currentSentence);
-}
-
-function updateReaderFont() {
-  const value = $("fontInput").value;
-  $("fontValue").textContent = value;
-  readerPages.preservePosition(() => {
-    $("bookContent").style.setProperty("--reader-font-size", `${value}px`);
-  });
-  window.localStorage.setItem("readerFontSize", value);
-}
-
-function updateReaderLineHeight() {
-  const input = $("lineHeightInput");
-  const label = input.valueAsNumber.toFixed(2) + " 倍";
-  $("lineHeightValue").textContent = label;
-  input.setAttribute("aria-valuetext", label);
-  readerPages.preservePosition(() => {
-    $("bookContent").style.setProperty("--reader-line-height", input.value);
-  });
 }
 
 async function openReaderFontCache() {
@@ -3700,12 +3702,8 @@ function renderFontPicker() {
 }
 
 async function restoreReaderSettings() {
-  const savedHeight = window.localStorage.getItem("readerLineHeight");
-  if (savedHeight) $("lineHeightInput").value = savedHeight;
-  updateReaderLineHeight();
+  setupReadingSliders(readerPages);
   await activateLocalKaiFont();
-  const savedSize = window.localStorage.getItem("readerFontSize");
-  if (savedSize) $("fontInput").value = savedSize;
   renderFontPicker();
   const savedFamily = window.localStorage.getItem("readerFontFamily");
   const fontId = normalizeFontId(FONT_FAMILIES[savedFamily] ? savedFamily : "system");
@@ -3719,7 +3717,6 @@ async function restoreReaderSettings() {
       : "1";
   }
   updatePlaybackRate();
-  updateReaderFont();
   updateReaderFontFamily(fontId, false, false);
 }
 
@@ -4955,6 +4952,13 @@ $("listenStopBtn").addEventListener("click", () => stopListening());
 $("playbackRateSelect").addEventListener("change", updatePlaybackRate);
 $("quickVoiceSelect")?.addEventListener("change", () => changeQuickVoice().catch((error) => setListenStatus(error.message)));
 $("sleepTimerBtn")?.addEventListener("click", openSleepTimerDialog);
+$("sleepChapterBtn").addEventListener("click", () => {
+  const stream = readerState.ttsStream;
+  const segment = stream && playbackSegmentAtTime(stream.sentences, readerState.ttsAudio.currentTime, 0);
+  clearSleepTimer(true, segment?.chapterIndex ?? readerState.currentChapter);
+  setListenStatus("本章结束后停止");
+  $("sleepTimerDialog").close();
+});
 $("applySleepCustomBtn")?.addEventListener("click", applyCustomSleepTimer);
 $("clearSleepTimerBtn")?.addEventListener("click", () => {
   clearSleepTimer(true);
@@ -4966,11 +4970,6 @@ document.querySelectorAll("[data-sleep-minutes]").forEach((button) => {
     scheduleSleepTimer(Number(button.dataset.sleepMinutes));
     $("sleepTimerDialog").close();
   });
-});
-$("fontInput").addEventListener("input", updateReaderFont);
-$("lineHeightInput").addEventListener("input", updateReaderLineHeight);
-$("lineHeightInput").addEventListener("change", event => {
-  window.localStorage.setItem("readerLineHeight", event.target.value);
 });
 $("saveTtsConfigBtn").addEventListener("click", () => saveTtsConfig());
 // This form isolates the API secret from unrelated search inputs. Save remains
@@ -5128,6 +5127,7 @@ $("logoutBtn").addEventListener("click", async () => {
   readerState.offlineDownloadWakeLockWanted = false;
   releaseReaderWakeLock();
   await api("/logout", { method: "POST", body: "{}" });
+  readerNotes.signOut();
   window.location.href = "/login";
 });
 
@@ -5142,7 +5142,10 @@ if (window.localStorage.getItem("readerFontFamily") === "yshi-written") ensureRe
   }
 });
 pruneStoredReaderFonts();
-Promise.all([loadBooks(), loadImportJobs(), loadTtsConfig()]).catch((error) => setStatus(error.message));
+// Shelf rendering depends on the reader modules loaded after this script.
+document.addEventListener("DOMContentLoaded", () => {
+  Promise.all([loadBooks(), loadImportJobs(), loadTtsConfig()]).catch((error) => setStatus(error.message));
+}, { once: true });
 
 document.addEventListener("freeze", () => { if (readerState.reading) recordPlaybackEvent("freeze"); });
 document.addEventListener("resume", () => { if (readerState.reading) recordPlaybackEvent("resume"); flushPlaybackEvents(); });

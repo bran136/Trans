@@ -19,6 +19,8 @@ import zipfile
 
 import backup_crypto
 import backup_settings
+import reader_records as records
+import reader_search
 
 from flask import jsonify, redirect, render_template, request, send_file
 
@@ -29,6 +31,8 @@ RESERVE_BYTES = 512 * 1024 * 1024
 RETENTION = 24 * 3600
 ID = re.compile(r"[a-f0-9]{32}\Z")
 ITEMS = ("source", "reading", "txt_backup", "audio")
+PERSONAL_FILES = ("bookmarks.json", "note.json", "highlights.json")
+READING_FILES = ("book.json", "progress.json", *PERSONAL_FILES)
 KEY = re.compile(r"[a-f0-9]{64}\Z")
 REF_COLUMNS = ("book_id", "chapter_index", "chapter_hash", "sentence_index", "sentence_text",
                "profile_key", "cache_key", "audio_format", "size_bytes", "created_at")
@@ -43,10 +47,6 @@ def read_json(archive, name):
     if archive.getinfo(name).file_size > JSON_BYTES:
         raise ValueError("备份中的目录或记录过大")
     return json.loads(archive.read(name))
-
-
-def safe_name(name):
-    return isinstance(name, str) and name not in {"", ".", ".."} and Path(name).name == name and "\\" not in name
 
 
 def selected_items(value):
@@ -229,7 +229,7 @@ class ReadingBackups:
                 if book.get("cover_name"):
                     names.append(book["cover_name"])
             if "reading" in items:
-                names += ["book.json", "progress.json", "bookmarks.json", "note.json"]
+                names.extend(READING_FILES)
             if "txt_backup" in items:
                 names.append(".source-before-edit")
             for name in names:
@@ -311,19 +311,6 @@ class ReadingBackups:
                 yield handle
 
     @contextmanager
-    def search_lock(self):
-        # The index builder keeps a stable installation-wide lock outside book
-        # directories. Do not swap a directory while that builder writes into it.
-        path = self.b.READER_DIR / "search-build.lock"
-        with path.open("a+b") as handle:
-            os.chmod(path, 0o600)
-            try:
-                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                raise ValueError("正文搜索索引正在建立，请完成后重试恢复") from None
-            yield
-
-    @contextmanager
     def audio_lock(self, key):
         lock = self.b.tts_cache_key_lock(key)
         if not lock.acquire(blocking=False):
@@ -339,7 +326,7 @@ class ReadingBackups:
             return ""
         # Include progress, bookmarks and notes: an open reader changing either invalidates a preview.
         values = []
-        for name in ("book.json", "progress.json", "bookmarks.json", "note.json", ".source-before-edit"):
+        for name in (*READING_FILES, ".source-before-edit"):
             try:
                 s = (directory / name).stat()
                 values.append((name, s.st_ino, s.st_size, s.st_mtime_ns))
@@ -366,7 +353,7 @@ class ReadingBackups:
             book = b.read_book_record(identity)
             source = b.book_dir(identity)
             stored = book.get("stored_name")
-            if not safe_name(stored) or not (source / stored).is_file():
+            if not records.safe_name(stored) or not (source / stored).is_file():
                 raise ValueError("书籍原文件缺失，请先修复书籍")
             descriptor = {k: book.get(k) for k in ("id", "title", "author", "format", "stored_name", "original_name", "cover_name")}
             descriptor.update(author=book.get("author") or "", original_name=book.get("original_name") or stored, cover_name=book.get("cover_name") or "")
@@ -380,11 +367,11 @@ class ReadingBackups:
                     names.add(book["cover_name"])
             if "reading" in items:
                 b.write_json_atomic(destination / "book.json", book)
-                names.update(("bookmarks.json", "note.json"))
+                names.update(PERSONAL_FILES)
             if "txt_backup" in items:
                 names.add(".source-before-edit")
             for name in names:
-                if not safe_name(name):
+                if not records.safe_name(name):
                     raise ValueError("书籍文件名无效")
                 file = source / name
                 if file.is_symlink():
@@ -410,7 +397,8 @@ class ReadingBackups:
                         refs.append(dict(row))
                         audio_names.add(name)
                 b.write_json_atomic(destination / "audio-refs.json", refs)
-        return {**descriptor, "items": items, "progress": book.get("progress", {}) if "reading" in items else None,
+        return {**descriptor, "items": items, "has_library": "reading" in items and "library" in book,
+                "progress": book.get("progress", {}) if "reading" in items else None,
                 "files": [str(p.relative_to(stage)) for p in sorted(destination.iterdir())],
                 "audio": sorted(audio_names), "pinned_sentences": len(refs)}
 
@@ -520,25 +508,27 @@ class ReadingBackups:
             if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
                 raise ValueError("备份文件清单无效")
             if manifest["format"] == "trans-reading-1":
-                record = read_json(archive, prefix + "book.json")
-                self.validate_book(record, identity)
+                reading = read_json(archive, prefix + "book.json")
+                records.validate_book(reading, identity)
+                book["has_library"] = "library" in reading
                 book.update(items=["source", "reading", "txt_backup"] + (["audio"] if manifest["kind"] == "full" else []),
-                            format=record["format"], stored_name=record["stored_name"], cover_name=record.get("cover_name"),
-                            source_sha256=files[prefix + record["stored_name"]]["sha256"], layout_key=layout_key(record))
+                            format=reading["format"], stored_name=reading["stored_name"], cover_name=reading.get("cover_name"),
+                            source_sha256=files[prefix + reading["stored_name"]]["sha256"], layout_key=layout_key(reading))
             else:
                 selected_items(book.get("items"))
                 record = read_json(archive, prefix + "descriptor.json")
                 if (not isinstance(record, dict) or set(record) - {"id", "title", "author", "format", "stored_name", "original_name", "cover_name", "source_sha256", "layout_key", "chapters"}
                         or record.get("id") != identity or record.get("format") not in {"txt", "epub", "pdf"}
-                        or not safe_name(record.get("stored_name")) or not record["stored_name"].endswith("." + record["format"])
-                        or record.get("cover_name") and not re.fullmatch(r"cover\.(jpg|jpeg|png|webp|gif)", record["cover_name"])
+                        or not records.safe_name(record.get("stored_name")) or not record["stored_name"].endswith("." + record["format"])
+                        or record.get("cover_name") and not records.valid_cover_name(record["cover_name"])
                         or any(not KEY.fullmatch(str(record.get(k, ""))) for k in ("source_sha256", "layout_key"))
                         or type(record.get("chapters")) is not int or not 1 <= record["chapters"] <= 100000):
                     raise ValueError("备份书籍兼容信息无效")
                 book.update(record)
                 if "reading" in book["items"]:
                     reading = read_json(archive, prefix + "book.json")
-                    self.validate_book(reading, identity)
+                    records.validate_book(reading, identity)
+                    book["has_library"] = "library" in reading
                     if layout_key(reading) != book["layout_key"] or reading["stored_name"] != book["stored_name"]:
                         raise ValueError("备份目录与书籍不一致")
             allowed = {"descriptor.json"}
@@ -549,12 +539,22 @@ class ReadingBackups:
                 if book.get("cover_name"):
                     allowed.add(book["cover_name"])
             if "reading" in book["items"]:
-                allowed.update(("book.json", "progress.json", "bookmarks.json", "note.json"))
+                allowed.update(READING_FILES)
                 required.add("book.json")
+                if prefix + "bookmarks.json" in names:
+                    bookmarks = read_json(archive, prefix + "bookmarks.json")
+                    records.validate_bookmarks(bookmarks)
+                    records.validate_locations(bookmarks, reading, "书签")
+                if prefix + "highlights.json" in names:
+                    if archive.getinfo(prefix + "highlights.json").file_size > records.MAX_HIGHLIGHT_BYTES:
+                        raise ValueError("划线文件过大")
+                    highlights = read_json(archive, prefix + "highlights.json")
+                    records.validate_highlights(highlights)
+                    records.validate_locations(highlights, reading, "划线")
                 if prefix + "note.json" in names:
                     if archive.getinfo(prefix + "note.json").file_size > 128 * 1024:
                         raise ValueError("备份中的随手记过大")
-                    self.b.validate_book_note(read_json(archive, prefix + "note.json"))
+                    records.validate_book_note(read_json(archive, prefix + "note.json"))
             if "txt_backup" in book["items"]:
                 allowed.add(".source-before-edit")
             if "audio" in book["items"]:
@@ -579,40 +579,6 @@ class ReadingBackups:
         if used != set(files):
             raise ValueError("备份存在未归属书籍的文件")
         return manifest
-
-    def validate_book(self, book, identity):
-        if (not isinstance(book, dict) or book.get("id") != identity or book.get("format") not in {"txt", "epub", "pdf"}
-                or not safe_name(book.get("stored_name")) or not str(book["stored_name"]).endswith("." + book["format"])
-                or book.get("cover_name") and not re.fullmatch(r"cover\.(jpg|jpeg|png|webp|gif)", book["cover_name"])):
-            raise ValueError("书籍记录无效")
-        for key in ("title", "author", "original_name", "content_revision"):
-            if key in book and (not isinstance(book[key], str) or len(book[key]) > 2000):
-                raise ValueError("书籍信息无效")
-        for key in ("created_at", "updated_at", "last_opened_at"):
-            if key in book and (type(book[key]) not in (int, float) or not math.isfinite(book[key]) or book[key] < 0):
-                raise ValueError("书籍时间无效")
-        if "lazy" in book and type(book["lazy"]) is not bool:
-            raise ValueError("书籍类型无效")
-        chapters = book.get("chapters")
-        if not isinstance(chapters, list) or not chapters or len(chapters) > 100000:
-            raise ValueError("章节目录无效")
-        for chapter in chapters:
-            if not isinstance(chapter, dict) or not isinstance(chapter.get("text", ""), str) or not isinstance(chapter.get("title", ""), str):
-                raise ValueError("章节记录无效")
-            for key in ("index", "level", "char_count", "image_count"):
-                if key in chapter and (type(chapter[key]) is not int or chapter[key] < 0):
-                    raise ValueError("章节信息无效")
-            for key in ("href", "fragment", "end_fragment", "media_type"):
-                if key in chapter and not isinstance(chapter[key], str):
-                    raise ValueError("章节资源无效")
-        progress = book.get("progress", {})
-        if not isinstance(progress, dict) or any(type(progress.get(key, 0)) is not int or progress.get(key, 0) < 0 for key in ("chapter", "sentence")):
-            raise ValueError("阅读进度无效")
-        if progress.get("chapter", 0) >= len(chapters):
-            raise ValueError("阅读进度超出目录")
-        if "percent" in progress and (type(progress["percent"]) not in (int, float)
-                or not math.isfinite(progress["percent"]) or not 0 <= progress["percent"] <= 100):
-            raise ValueError("阅读百分比无效")
 
     @contextmanager
     def open_archive(self, job, password=""):
@@ -759,6 +725,55 @@ class ReadingBackups:
             if type(stamp) in (int, float) and 0 <= stamp <= time.time():
                 os.utime(target, (stamp, stamp))
 
+    def prepare_personal_files(self, incoming, selected, book, saved_revision, local_revision):
+        """Prepare only staged reading records, before the atomic directory swap."""
+        write = self.b.write_json_atomic
+        if "note.json" in selected:
+            path = incoming / "note.json"
+            note = json.loads(path.read_text(encoding="utf-8"))
+            records.validate_book_note(note)
+            write(path, {**note, "revision": uuid.uuid4().hex})
+
+        # Older backups omit highlights. Keep local excerpts and rebind their
+        # positions only if the source and chapter layout are both unchanged.
+        path = incoming / "highlights.json"
+        revision = saved_revision if "highlights.json" in selected else local_revision
+        if revision is not None and path.exists():
+            highlights = records.read_highlights(path)
+            for item in highlights:
+                if item["content_revision"] == revision:
+                    item["content_revision"] = book["content_revision"]
+            records.validate_locations(highlights, book, "划线")
+            write(path, highlights)
+
+        if "bookmarks.json" in selected:
+            path = incoming / "bookmarks.json"
+            bookmarks = json.loads(path.read_text(encoding="utf-8"))
+            records.validate_bookmarks(bookmarks)
+            for item in bookmarks:
+                if item.get("content_revision", "") == saved_revision:
+                    item["content_revision"] = book["content_revision"]
+            records.validate_locations(bookmarks, book, "书签")
+            write(path, bookmarks)
+
+    @staticmethod
+    def keep_derived_files(target, incoming):
+        # Audio / TXT-history-only restores swap directories too. Retain the
+        # immutable files under the same locks as the swap. Never trust paths
+        # from the archive or link a live, mutable database.
+        for name in ("search.sqlite3", "search-revision", "tts_sentence_counts.json"):
+            source = target / name
+            if source.is_file() and not source.is_symlink():
+                (incoming / name).unlink(missing_ok=True)
+                os.link(source, incoming / name)
+        chapters = target / "chapters"
+        if chapters.is_dir() and not chapters.is_symlink():
+            dest = incoming / "chapters"
+            dest.mkdir(mode=0o700)
+            for path in chapters.iterdir():
+                if re.fullmatch(r"\d{6}\.json", path.name) and not path.is_symlink() and path.is_file():
+                    os.link(path, dest / path.name)
+
     def restore(self, job, identity, token, replace, items=None, audio_mode="merge", password=""):
         self.require_recovered()
         b = self.b
@@ -789,7 +804,7 @@ class ReadingBackups:
             local = name[len(prefix):]
             return (local == "descriptor.json" or
                     "source" in items and local in {entry["stored_name"], entry.get("cover_name")} or
-                    "reading" in items and local in {"book.json", "progress.json", "bookmarks.json", "note.json"} or
+                    "reading" in items and local in READING_FILES or
                     "txt_backup" in items and local == ".source-before-edit" or
                     "audio" in items and local == "audio-refs.json")
         names = [name for name in entry["files"] if wanted(name)]
@@ -820,7 +835,7 @@ class ReadingBackups:
             # Preserve unselected durable data; derived indexes are rebuilt after a content restore.
             keep = []
             if current:
-                keep = [current["stored_name"], current.get("cover_name"), ".source-before-edit", "bookmarks.json", "note.json"]
+                keep = [current["stored_name"], current.get("cover_name"), ".source-before-edit", *PERSONAL_FILES]
             with b.READER_IO_LOCK:
                 if self.fingerprint(identity) != token:
                     raise ValueError("书籍已变化，请刷新对比后确认")
@@ -851,34 +866,33 @@ class ReadingBackups:
                 book.update(chapters=parsed["chapters"], lazy=parsed["lazy"], metadata_version=b.CHAPTER_CACHE_VERSION,
                             progress={"chapter": 0, "sentence": 0})
                 book.pop("txt_pending_parse", None)
-            self.validate_book(book, identity)
+            if "reading" in items:
+                records.validate_book(book, identity)
+                if "library" in book:
+                    book["library"]["version"] = uuid.uuid4().hex
+                elif current and "library" in current:
+                    book["library"] = current["library"]
+            else:
+                # Unselected local settings must survive a partial restore.
+                records.validate_structure(book, identity)
             changed = "reading" in items or source_changed
             old_revision = book.get("content_revision", "")
             if changed:
+                # Restored progress needs a new writer revision even when audio
+                # is unchanged. Trust only the verified local source and layout.
+                book.pop("audio_revision", None)
+                if compatible:
+                    book["audio_revision"] = current.get("audio_revision", current.get("content_revision", ""))
                 book.update(content_revision=uuid.uuid4().hex, progress_version=0, progress_writer="", progress_sequence=0,
                             updated_at=time.time())
             b.write_json_atomic(incoming / "book.json", book)
-            b.write_private_text_atomic(incoming / "search-revision", book.get("content_revision", "original"))
+            b.write_private_text_atomic(incoming / "search-revision", book.get("content_revision") or "original")
             (incoming / "progress.json").unlink(missing_ok=True)
             (incoming / "descriptor.json").unlink(missing_ok=True)
-            # Older archives lack notes. Keep the existing file in that case.
-            if prefix + "note.json" in names:
-                note_path = incoming / "note.json"
-                note = json.loads(note_path.read_text(encoding="utf-8"))
-                b.validate_book_note(note)
-                b.write_json_atomic(note_path, {**note, "revision": uuid.uuid4().hex})
-            bookmark_path = incoming / "bookmarks.json"
-            if bookmark_path.exists():
-                bookmarks = json.loads(bookmark_path.read_text())
-                if not isinstance(bookmarks, list) or len(bookmarks) > 200 or not all(isinstance(x, dict) for x in bookmarks):
-                    raise ValueError("书签记录无效")
-                for item in bookmarks:
-                    if (not isinstance(item.get("id"), str) or not isinstance(item.get("quote", ""), str)
-                            or any(type(item.get(key)) is not int or item[key] < 0 for key in ("chapter", "sentence"))):
-                        raise ValueError("书签内容无效")
-                    if "reading" in items and item.get("content_revision", "") == old_revision:
-                        item["content_revision"] = book["content_revision"]
-                b.write_json_atomic(bookmark_path, bookmarks)
+            if "reading" in items:
+                selected = {name.removeprefix(prefix) for name in names if name.startswith(prefix)}
+                local_revision = current.get("content_revision", "") if compatible else None
+                self.prepare_personal_files(incoming, selected, book, old_revision, local_revision)
             refs_path = incoming / "audio-refs.json"
             refs = json.loads(refs_path.read_text()) if refs_path.exists() else []
             self.validate_refs(refs, entry, stage, len(book["chapters"]))
@@ -893,9 +907,11 @@ class ReadingBackups:
                     target.mkdir(mode=0o700)
                     created = True
             try:
-                with self.search_lock(), self.book_lock(identity), b.READER_IO_LOCK:
+                with reader_search.acquire_build_lock(b.READER_DIR), self.book_lock(identity), b.READER_IO_LOCK:
                     if self.fingerprint(identity) != token:
                         raise ValueError("书籍已变化，请刷新对比后确认")
+                    if not changed and "source" not in items:
+                        self.keep_derived_files(target, incoming)
                     os.link(target / ".text-edit.lock", incoming / ".text-edit.lock")
                     old = stage / "previous"
                     b.ensure_private_directory(b.TTS_CACHE_DIR)
@@ -992,10 +1008,11 @@ class ReadingBackups:
         result = {k: v for k, v in dict(job).items() if k != "manifest"}
         manifest = job.get("manifest") or {}
         files = manifest.get("files", {})
-        # Reading metadata is optional in older archives. Report actual note
-        # presence without exposing its contents or changing the archive format.
+        libraries = {item["id"] for item in manifest.get("books", []) if item.get("has_library")}
         def describe(book):
-            return {**book, "has_note": f"books/{book['id']}/note.json" in files}
+            return {**book, "has_library": book["id"] in libraries,
+                    "has_note": f"books/{book['id']}/note.json" in files,
+                    "has_highlights": f"books/{book['id']}/highlights.json" in files}
 
         result["contents"] = [describe({k: book.get(k) for k in ("id", "title", "format", "items", "pinned_sentences")})
                               for book in manifest.get("books", [])]

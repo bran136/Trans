@@ -11,6 +11,12 @@ import tempfile
 from unittest.mock import patch
 
 
+PROJECT_MODULES = (
+    "reader_search", "reader_pdf", "reader_epub", "reader_backup", "reader_health",
+    "reader_records", "reader_annotations", "backup_crypto", "backup_settings", "pdf_translation",
+)
+
+
 @lru_cache(maxsize=1)
 def app_code():
     # Compile once per test run; __file__ and all mutable state remain per fixture.
@@ -24,8 +30,8 @@ def isolated_app():
     with ExitStack() as stack:
         root = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="trans-test-")))
         # Explicit allowlist: never copy .env, private config, books or caches.
-        for name in ("app.py", "reader_search.py", "reader_pdf.py", "reader_epub.py", "reader_backup.py", "backup_crypto.py", "backup_settings.py", "pdf_translation.py", "VERSION",
-                     "config/service_config.example.json"):
+        files = [name + ".py" for name in PROJECT_MODULES]
+        for name in ("app.py", *files, "VERSION", "config/service_config.example.json"):
             target = root / name
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(source / name, target)
@@ -42,7 +48,7 @@ def isolated_app():
         stack.callback(lambda: sys.path.__setitem__(slice(None), previous_path))
         # Reload only project modules. Reimporting third-party packages for every
         # case is slow and can break cached class identities in native extensions.
-        names = ("trans_test_app", "reader_search", "reader_pdf", "reader_epub", "reader_backup", "backup_crypto", "backup_settings", "pdf_translation")
+        names = ("trans_test_app", *PROJECT_MODULES)
         previous = {name: sys.modules.get(name) for name in names}
         def restore_modules():
             for name, value in previous.items():

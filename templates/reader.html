@@ -13,9 +13,10 @@
     <link rel="stylesheet" href="{{ asset_url('ui.css') }}">
     <link rel="stylesheet" href="{{ asset_url('reader.css') }}">
     <link rel="stylesheet" href="{{ asset_url('reader-tools.css') }}">
+    <link rel="stylesheet" href="{{ asset_url('reader-extras.css') }}">
     <link rel="stylesheet" href="{{ asset_url('select-menu.css') }}">
   </head>
-  <body class="reader-body" data-media-artwork-url="{{ asset_url('media-artwork.png') }}">
+  <body class="reader-body" data-draft-scope="{{ draft_scope }}" data-media-artwork-url="{{ asset_url('media-artwork.png') }}">
     <div class="reader-shell">
       <header class="reader-topbar">
         <div>
@@ -44,6 +45,11 @@
           <form id="shelfSearchForm" class="library-search-form" role="search" autocomplete="off">
             <input id="shelfSearch" name="book_query" class="library-search" type="search" placeholder="搜索书名或作者" aria-label="搜索书架" autocomplete="off">
           </form>
+          <div class="shelf-filters">
+            <select id="shelfStatus" aria-label="阅读状态"><option value="">全部状态</option><option value="reading">在读</option><option value="unread">未读</option><option value="finished">已读</option><option value="favorite">收藏</option></select>
+            <select id="shelfTag" aria-label="书籍分类"><option value="">全部分类</option></select>
+            <select id="shelfSort" aria-label="书架排序"><option value="recent">最近打开</option><option value="added">最近导入</option><option value="title">书名排序</option></select>
+          </div>
           <div id="bookList" class="book-list"></div>
         </section>
 
@@ -111,12 +117,13 @@
     <dialog id="chapterSelectDialog" class="reader-dialog chapter-select-dialog">
       <section class="dialog-panel">
         <div class="dialog-head">
-          <h2>目录、搜索与书签</h2>
+          <h2>目录、搜索、划线与书签</h2>
           <button id="closeChapterSelectBtn" type="button">关闭</button>
         </div>
         <div class="book-search-tabs" role="group" aria-label="搜索范围">
           <button id="searchTocTab" type="button" aria-pressed="true">目录</button>
           <button id="searchBodyTab" type="button" aria-pressed="false">正文</button>
+          <button id="highlightsTab" type="button" aria-pressed="false">划线</button>
           <button id="bookmarksTab" type="button" aria-pressed="false">书签</button>
         </div>
         <div id="bookmarkActions" class="bookmark-actions" hidden><button id="addBookmarkBtn" type="button">添加选中句</button><button id="exportBookmarksBtn" type="button">导出</button></div>
@@ -181,6 +188,34 @@
       </section>
     </div>
 
+    <button id="underlineSelection" type="button" hidden>
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="m4 16 1-4L15 2a2 2 0 0 1 3 0l1 1a2 2 0 0 1 0 3L9 16l-5 1Z M13 4l4 4"/>
+        <path d="M3 21h18" stroke-width="2.5"/>
+      </svg>划线
+    </button>
+    <div id="highlightMessage" role="status" data-feedback-box hidden></div>
+    <dialog id="pictureDialog" class="reader-dialog" aria-label="查看插图">
+      <div class="dialog-panel" tabindex="-1" autofocus>
+        <div id="pictureStage"><img id="picture" alt="插图" draggable="false"></div>
+        <div class="picture-controls">
+          <button type="button" id="pictureOut" aria-label="缩小">−</button>
+          <button type="button" id="pictureReset" aria-label="还原大小">100%</button>
+          <button type="button" id="pictureIn" aria-label="放大">＋</button>
+          <button type="button" id="pictureClose">关闭</button>
+        </div>
+      </div>
+    </dialog>
+    <dialog id="healthDialog" class="reader-dialog" aria-labelledby="healthTitle">
+      <div class="dialog-panel" tabindex="-1" autofocus>
+        <div class="dialog-head"><h2 id="healthTitle">数据完整性</h2><button type="button" id="healthClose">关闭</button></div>
+        <strong id="healthBook"></strong>
+        <div class="statistics-cache-note">详细检查还会核对每章的句数索引、EPUB 章节缓存和服务器固定音频引用。仅修复可重建的数据。</div>
+        <div id="healthDetails"></div>
+        <div id="healthMessage" data-feedback-box role="status" hidden></div>
+        <div class="dialog-actions"><button type="button" id="healthRefresh">重新检查</button><button type="button" id="healthRepair" hidden>修复可重建数据</button></div>
+      </div>
+    </dialog>
     <dialog id="statisticsDialog" class="reader-dialog statistics-dialog">
       <section class="dialog-panel">
         <div class="dialog-head">
@@ -196,7 +231,7 @@
           <span id="statisticsCacheStatusText"></span>
           <span id="statisticsCacheUpdating" data-feedback-box hidden></span>
         </p>
-        <p class="statistics-cache-note">覆盖率按句数统计；点击缓存明细可进入听书缓存页面。</p>
+        <p class="statistics-cache-note">覆盖率按句数统计，点音频缓存可管理章节。打开或刷新时快速检查书籍记录和索引，点数据完整性可详细检查。</p>
       </section>
     </dialog>
 
@@ -216,6 +251,20 @@
         <label class="book-metadata-field">作者
           <input id="bookAuthorInput" type="text" maxlength="120" autocomplete="off" placeholder="作者未知">
         </label>
+        <label class="book-metadata-field">分类
+          <input id="libraryTags" placeholder="如 小说，科幻（逗号分隔）" maxlength="320" autocomplete="off">
+        </label>
+        <div class="library-options">
+          <select id="libraryStatus" aria-label="阅读状态"><option value="auto">跟随进度</option><option value="unread">未读</option><option value="reading">在读</option><option value="finished">已读</option></select>
+          <label><input id="libraryFavorite" type="checkbox"> 收藏</label>
+          <label><input id="libraryPinned" type="checkbox"> 置顶</label>
+        </div>
+        <div class="library-options">
+          <img id="coverPreview" alt="封面" hidden>
+          <input id="coverFile" type="file" accept="image/png,image/jpeg,image/webp" hidden>
+          <button id="chooseCover" type="button">选择封面</button>
+          <button id="resetCover" type="button">恢复默认</button>
+        </div>
         <a id="editTxtLink" class="txt-desktop-entry" href="#" hidden>编辑 TXT 全文 →</a>
       </form>
     </dialog>
@@ -279,6 +328,14 @@
         <label class="setting-row reading-slider">
           <span>行距 <span id="lineHeightValue">1.95 倍</span></span>
           <input id="lineHeightInput" aria-label="正文行距" type="range" min="1.3" max="2.5" step="0.05" value="1.95">
+        </label>
+        <label class="setting-row reading-slider">
+          <span>段间距 <span id="paragraphSpacingValue">1.22 倍</span></span>
+          <input id="paragraphSpacingInput" aria-label="正文段间距" type="range" min="0" max="2.5" step="0.02" value="1.22">
+        </label>
+        <label class="setting-row reading-slider">
+          <span>字体粗细 <span id="fontWeightValue">标准</span></span>
+          <input id="fontWeightInput" aria-label="字体粗细" type="range" min="300" max="700" step="100" value="400">
         </label>
         <div class="setting-row">
           <span>字体</span>
@@ -414,6 +471,7 @@
             <button type="button" data-sleep-minutes="45">45 分钟</button>
             <button type="button" data-sleep-minutes="60">60 分钟</button>
           </div>
+          <button type="button" id="sleepChapterBtn">本章结束后停止</button>
           <label class="sleep-custom">自定义分钟
             <input id="sleepCustomMinutes" type="number" min="1" max="480" step="1" inputmode="numeric" placeholder="例如 25">
           </label>
@@ -440,6 +498,10 @@
     <script src="{{ asset_url('reader-pages.js') }}"></script>
     <script src="{{ asset_url('reader.js') }}"></script>
     <script src="{{ asset_url('reader-note.js') }}"></script>
+    <script src="{{ asset_url('reader-library.js') }}"></script>
+    <script src="{{ asset_url('reader-highlights.js') }}"></script>
+    <script src="{{ asset_url('reader-pictures.js') }}"></script>
+    <script src="{{ asset_url('reader-health.js') }}"></script>
     <script src="{{ asset_url('reader-tools.js') }}"></script>
   </body>
 </html>

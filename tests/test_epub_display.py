@@ -1,4 +1,5 @@
 """Presentation must preserve the canonical sentences and cached chapter data."""
+import json
 import unittest
 from unittest.mock import patch
 import zipfile
@@ -41,6 +42,39 @@ class EpubDisplayTests(unittest.TestCase):
         self.assertNotIn("runs", str(original))
         self.assertTrue(result["paragraphs"][0]["src"].endswith("/art.jpg"))
         return result, [run for p in result["paragraphs"] for s in p.get("sentences", []) for run in s.get("runs", [])]
+
+    def test_health_repairs_only_bad_epub_cache_and_preserves_rich_text(self):
+        self.display('<p>有<strong>重点</strong>的正文。</p>')
+        identity = self.book["id"]
+        url = f"/api/books/{identity}"
+        self.b.upsert_book_index(self.b.read_book_record(identity))
+        with self.client.session_transaction() as session:
+            session["csrf_token"] = "x" * 32
+        self.client.environ_base["HTTP_X_CSRF_TOKEN"] = "x" * 32
+        passage = dict(chapter=0, sentence=0, start=1, last=0, end=4, quote="重点的", content_revision="rev1")
+        self.assertEqual(self.client.post(url + "/highlights", json=passage).status_code, 200)
+        cache = self.b.book_chapter_cache_path(identity, 0)
+        original = self.source.read_bytes()
+        (cache.parent.parent / "search-revision").write_text("rev1")
+        good = cache.read_bytes()
+        cache.write_text(json.dumps(dict(json.loads(good), index=5, text="其他章", char_count=3)))
+        self.assertTrue(self.client.get(url + "/chapters/0").json["chapter"]["epub"])
+        self.assertEqual(cache.read_bytes(), good)
+        cache.write_text("{")
+        health = url + "/health?detail=1"
+        result = self.client.get(health).json
+        self.assertEqual([row["code"] for row in result["checks"] if row["problem"]], ["chapters"])
+        cache.write_bytes(good)
+        self.assertEqual(self.client.post(health, json={"token": result["token"]}).status_code, 409)
+        self.assertEqual(cache.read_bytes(), good)
+        cache.write_text("[]")
+        token = self.client.get(health).json["token"]
+        self.assertEqual(self.client.post(health, json={"token": token}).status_code, 200)
+        self.assertFalse(cache.exists())
+        self.assertTrue(self.client.get(url + "/chapters/0").json["chapter"]["epub"])
+        self.assertEqual(cache.read_bytes(), good)
+        self.assertEqual(self.source.read_bytes(), original)
+        self.assertEqual(self.client.get(url + "/highlights").json["highlights"][0]["quote"], "重点的")
 
     def test_repeated_markers_and_images(self):
         result, runs = self.display(

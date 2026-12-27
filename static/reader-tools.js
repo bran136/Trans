@@ -100,13 +100,15 @@
     $('searchTocTab').setAttribute('aria-pressed', String(mode === 'toc'));
     $('searchBodyTab').setAttribute('aria-pressed', String(mode === 'body'));
     $('bookmarksTab').setAttribute('aria-pressed', String(mode === 'bookmarks'));
+    $('highlightsTab').setAttribute('aria-pressed', String(mode === 'highlights'));
     $('bookmarkActions').hidden = mode !== 'bookmarks';
-    input.placeholder = mode === 'toc' ? '搜索章节标题或序号' : mode === 'bookmarks' ? '搜索书签内容' : '输入正文关键词，至少 2 个字符';
+    input.placeholder = mode === 'highlights' ? '搜索本书划线' : mode === 'toc' ? '搜索章节标题或序号' : mode === 'bookmarks' ? '搜索书签内容' : '输入正文关键词，至少 2 个字符';
     $('bookSearchSubmit').hidden = mode !== 'body';
     $('chapterSelectList').hidden = mode !== 'toc';
     results.hidden = mode === 'toc';
     $('bookSearchMore').hidden = true;
     if (mode === 'toc') filterToc();
+    else if (mode === 'highlights') readerHighlights.refresh();
     else if (mode === 'bookmarks') loadBookmarks();
     else {
       results.replaceChildren(); nextCursor = null; seen = new Set();
@@ -125,9 +127,11 @@
   $('chapterSelectBtn').addEventListener('click', () => updateProgressFromScroll(false), true);
   $('searchTocTab').addEventListener('click', () => setMode('toc'));
   $('searchBodyTab').addEventListener('click', () => setMode('body'));
+  $('highlightsTab').addEventListener('click', () => setMode('highlights'));
   $('bookmarksTab').addEventListener('click', () => setMode('bookmarks'));
   function handleSearchInput() {
     if (mode === 'toc') filterToc();
+    else if (mode === 'highlights') readerHighlights.list();
     else if (mode === 'bookmarks') renderBookmarks();
     else { cancelSearch(); results.replaceChildren(); nextCursor = null; $('bookSearchMore').hidden = true; status.textContent = '按回车或点击搜索'; }
   }
@@ -290,6 +294,7 @@
   $('bookSearchForm').addEventListener('submit', event => {
     event.preventDefault();
     if (mode === 'toc') { filterToc(); return; }
+    if (mode === 'highlights') { readerHighlights.list(); return; }
     if (mode === 'bookmarks') { renderBookmarks(); return; }
     cancelSearch();
     query = input.value.trim();
@@ -344,6 +349,50 @@ const readerNotes = (() => {
   let current = null;
   const dirty = note => note.loaded && (note.uncertain || note.text !== note.saved);
 
+  // A server acknowledgement can arrive after a later edit or another tab's
+  // draft. Remove only the exact local snapshot this editor last owned.
+  const prefix = 'readerDraft:' + document.body?.dataset?.draftScope + ':';
+  let signedOut = false;
+  function remember(note) {
+    if (!note.loaded || note.deleted || signedOut) return;
+    try {
+      const key = prefix + note.id;
+      if (localStorage.getItem(key) !== (note.snapshot ?? null)) return;
+      if (dirty(note) || note.conflict || note.busy) {
+        const snapshot = JSON.stringify({ text: note.text, revision: note.revision });
+        localStorage.setItem(key, snapshot);
+        note.snapshot = snapshot;
+      } else {
+        localStorage.removeItem(key);
+        note.snapshot = null;
+      }
+    } catch { /* Storage is optional. Server save and unload warnings still work. */ }
+  }
+  function recover(note) {
+    try {
+      note.snapshot = localStorage.getItem(prefix + note.id);
+      const draft = JSON.parse(note.snapshot);
+      if (!draft || typeof draft.text !== 'string' || draft.text.length > 20000 || typeof draft.revision !== 'string') return;
+      if (draft.text === note.saved) return remember(note);
+      if (draft.revision !== note.revision) {
+        note.conflict = { text: note.saved, revision: note.revision };
+        note.error = '发现本机草稿，服务器版本已变化，请核对后选择';
+      } else {
+        note.recovered = true;
+        note.timer = setTimeout(() => save(note), 1000);
+      }
+      note.text = draft.text;
+      note.revision = draft.revision;
+      drafts.set(note.id, note);
+    } catch { /* Unavailable or unreadable local storage. */ }
+  }
+  function signOut() {
+    signedOut = true;
+    try {
+      for (const key of Object.keys(localStorage)) if (key.startsWith(prefix)) localStorage.removeItem(key);
+    } catch { /* Unavailable local storage. */ }
+  }
+
   async function requestNote(note, options = {}) {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 15000);
@@ -392,6 +441,7 @@ const readerNotes = (() => {
       note.error = error.message || '读取失败，请重试';
     } finally {
       note.busy = false;
+      if (note.loaded && current === note && !note.deleted && !signedOut) recover(note);
       render(note);
       mountEditor(note);
     }
@@ -400,7 +450,23 @@ const readerNotes = (() => {
   async function save(note) {
     clearTimeout(note.timer);
     note.timer = null;
-    if (note.deleted || note.busy || note.conflict || note.composing || !dirty(note)) return;
+    if (signedOut || note.deleted || note.busy || note.conflict || note.composing || !dirty(note)) return;
+    if (note.recovered) {
+      // A different tab may have edited or saved this draft during the debounce.
+      note.recovered = false;
+      let changed = false;
+      try { changed = localStorage.getItem(prefix + note.id) !== note.snapshot; } catch { /* Storage unavailable. */ }
+      if (changed) {
+        drafts.delete(note.id);
+        if (current === note) {
+          unmountEditor();
+          note.loaded = false;
+          note.error = '草稿已在其他页面更新，请重新读取';
+          render(note);
+        }
+        return;
+      }
+    }
     const text = note.text;
     note.busy = true;
     note.error = '';
@@ -428,6 +494,7 @@ const readerNotes = (() => {
       note.busy = false;
     }
     if (note.deleted) return;
+    remember(note);
     if (!dirty(note) && !note.conflict) drafts.delete(note.id);
     else if (!note.error && !note.timer && !note.composing) save(note);
     if (note.error) clearTimeout(note.timer);
@@ -487,8 +554,12 @@ const readerNotes = (() => {
     const note = current;
     if (!note?.loaded) return;
     // A fresh edit can retry a failed save. Never resolve a conflict implicitly.
-    if (field.value !== note.text && !note.conflict) note.error = '';
+    if (field.value !== note.text) {
+      note.recovered = false;
+      if (!note.conflict) note.error = '';
+    }
     note.text = field.value;
+    remember(note);
     clearTimeout(note.timer);
     note.timer = null;
     if (dirty(note) || note.busy || note.conflict) drafts.set(note.id, note);
@@ -516,6 +587,7 @@ const readerNotes = (() => {
       note.saved = note.conflict.text;
       note.error = '';
       note.conflict = null;
+      remember(note);
       if (!dirty(note)) drafts.delete(note.id);
       render(note);
     }
@@ -531,6 +603,7 @@ const readerNotes = (() => {
     note.conflict = null;
     note.error = '';
     drafts.delete(note.id);
+    remember(note);
     render(note);
     mountEditor(note);
   });
@@ -542,6 +615,7 @@ const readerNotes = (() => {
   });
 
   function discard(bookId) {
+    try { localStorage.removeItem(prefix + bookId); } catch { /* Optional. */ }
     const note = drafts.get(bookId);
     if (note) {
       note.deleted = true;
@@ -550,7 +624,7 @@ const readerNotes = (() => {
     }
     if (current?.id === bookId) close();
   }
-  return { close, discard };
+  return { close, discard, signOut };
 })();
 
 // The desktop divider and the bottom sheet remember separate local sizes.

@@ -44,6 +44,9 @@ from xml.etree import ElementTree
 import reader_search
 import reader_pdf
 import reader_epub
+import reader_records
+import reader_annotations
+import reader_health
 import reader_backup
 import pdf_translation
 import requests
@@ -125,7 +128,19 @@ def content_fingerprint(paths, length=12, seed=""):
 
 
 APP_VERSION = load_app_version()
-RUNTIME_BACKEND_FINGERPRINT = content_fingerprint((BASE_DIR / "app.py", BASE_DIR / "reader_search.py", BASE_DIR / "reader_pdf.py", BASE_DIR / "reader_epub.py", BASE_DIR / "reader_backup.py", BASE_DIR / "backup_crypto.py", BASE_DIR / "backup_settings.py", BASE_DIR / "pdf_translation.py"), length=16)
+RUNTIME_BACKEND_FINGERPRINT = content_fingerprint((
+    BASE_DIR / "app.py",
+    BASE_DIR / "reader_search.py",
+    BASE_DIR / "reader_pdf.py",
+    BASE_DIR / "reader_epub.py",
+    BASE_DIR / "reader_backup.py",
+    BASE_DIR / "reader_records.py",
+    BASE_DIR / "reader_annotations.py",
+    BASE_DIR / "reader_health.py",
+    BASE_DIR / "backup_crypto.py",
+    BASE_DIR / "backup_settings.py",
+    BASE_DIR / "pdf_translation.py",
+), length=16)
 BUILD_VERSION_FILES = (
     BASE_DIR / "templates" / "reader_backup.html",
     BASE_DIR / "static" / "reader-backup.js",
@@ -162,6 +177,11 @@ BUILD_VERSION_FILES = (
     BASE_DIR / "static" / "reader-pages.js",
     BASE_DIR / "static" / "reader-stream.js",
     BASE_DIR / "static" / "reader-audio.js",
+    BASE_DIR / "static" / "reader-library.js",
+    BASE_DIR / "static" / "reader-highlights.js",
+    BASE_DIR / "static" / "reader-pictures.js",
+    BASE_DIR / "static" / "reader-health.js",
+    BASE_DIR / "static" / "reader-extras.css",
     BASE_DIR / "static" / "reader-tools.js",
     BASE_DIR / "static" / "reader-note.js",
     BASE_DIR / "static" / "vendor" / "codemirror" / "editor.min.mjs",
@@ -1148,7 +1168,8 @@ def book_summary(book):
         "format": book.get("format") or "",
         "content_revision": book.get("content_revision", ""),
         "txt_pending_parse": bool(book.get("txt_pending_parse")),
-        "cover_url": f"/api/books/{book['id']}/cover" if book.get("cover_name") else "",
+        "audio_revision": book.get("audio_revision", book.get("content_revision", "")),
+        **reader_annotations.summary(book),
         "created_at": book.get("created_at", 0),
         "updated_at": book.get("updated_at", 0),
         "last_opened_at": book.get("last_opened_at") or book.get("updated_at") or book.get("created_at", 0),
@@ -2444,6 +2465,7 @@ def invalidate_book_search(book):
     token = uuid.uuid4().hex
     write_private_text_atomic(book_dir(book["id"]) / "search-revision", token)
     book["content_revision"] = token
+    book.pop("audio_revision", None)
     book.get("progress", {}).pop("percent", None)
 
 
@@ -2850,8 +2872,12 @@ def ensure_chapter_text(book, chapter_index):
                 raise ValueError("书籍已更新，请重新打开")
             cache_path = book_chapter_cache_path(book["id"], chapter_index)
             if cache_path.exists():
-                cached = json.loads(cache_path.read_text(encoding="utf-8"))
-                if cached.get("parser_version") == CHAPTER_CACHE_VERSION:
+                try:
+                    cached = json.loads(cache_path.read_text(encoding="utf-8"))
+                except (FileNotFoundError, ValueError):
+                    cached = None
+                if reader_records.valid_epub_chapter_cache(
+                        cached, chapter_index, book.get("content_revision", ""), CHAPTER_CACHE_VERSION):
                     chapter.update({
                         "title": chapter.get("title") or cached.get("title") or f"第 {chapter_index + 1} 章",
                         "text": cached.get("text", ""),
@@ -4837,7 +4863,7 @@ def load_tts_sentence_index(book_id):
     with READER_IO_LOCK:
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
+        except (OSError, json.JSONDecodeError, UnicodeError):
             return {}
     return data if isinstance(data, dict) else {}
 
@@ -4861,7 +4887,7 @@ def ensure_tts_sentence_counts(book, settings, notify_statistics=True):
         cached_entries = cached.get("chapters", {}) if (
             cached.get("version") == TTS_SENTENCE_INDEX_VERSION
             and cached.get("book_key") == book_key
-            and int(cached.get("chunk_chars") or 0) == max_chars
+            and cached.get("chunk_chars") == max_chars
             and isinstance(cached.get("chapters"), dict)
         ) else {}
         entries = {}
@@ -7570,7 +7596,7 @@ def reader_page():
     if not require_auth():
         return redirect(url_for("login"))
     schedule_tts_cache_stats_refresh()
-    return render_template("reader.html")
+    return render_template("reader.html", draft_scope=public_client_id(session.get("client_id") or csrf_token()))
 
 
 @app.route("/login", methods=["GET", "POST"])
@@ -8458,9 +8484,12 @@ def api_book_search(book_id):
                     return jsonify({"error": "书籍内容已更新，请重新搜索"}), 409
                 return jsonify(result)
         status_path = directory / "search-status.json"
-        status = json.loads(status_path.read_text()) if status_path.exists() else {"status": "waiting"}
+        try:
+            status = json.loads(status_path.read_text())
+        except (FileNotFoundError, ValueError):
+            status = None
         # A completed index can be stale after editing; request a rebuild.
-        if status.get("status") == "ready":
+        if not isinstance(status, dict) or status.get("status") == "ready":
             status = {"status": "waiting"}
         return jsonify(status), 202
     except FileNotFoundError as exc:
@@ -8747,7 +8776,7 @@ def api_book_update(book_id):
     payload = request_json_object()
     has_title = "title" in payload
     has_author = "author" in payload
-    if not has_title and not has_author:
+    if not has_title and not has_author and "library" not in payload:
         return jsonify({"error": "没有可更新的书籍信息"}), 400
     title = clean_display_text(payload.get("title"), 160) if has_title else ""
     author = clean_display_text(payload.get("author"), 120) if has_author else ""
@@ -8756,6 +8785,8 @@ def api_book_update(book_id):
     try:
         with READER_IO_LOCK:
             book = read_book_record(book_id)
+            if "library" in payload and not reader_annotations.update_library(book, payload):
+                return jsonify(error="书籍信息已变化，请刷新后重新编辑"), 409
             if has_title:
                 book["title"] = title
                 book["title_manually_set"] = True
@@ -8769,7 +8800,7 @@ def api_book_update(book_id):
             "book metadata updated ip=%s id=%s fields=%s",
             request.remote_addr,
             book_id,
-            ",".join(key for key, present in (("title", has_title), ("author", has_author)) if present),
+            ",".join(key for key, present in (("title", has_title), ("author", has_author), ("library", "library" in payload)) if present),
         )
         return jsonify({"ok": True, "book": book_summary(book)})
     except FileNotFoundError as exc:
@@ -8831,8 +8862,18 @@ def api_book_cover(book_id):
     if not require_auth():
         return jsonify({"error": "unauthorized"}), 401
     try:
-        book = read_book_record(book_id)
-        cover_name = book.get("cover_name", "")
+        # Shelf thumbnails only need immutable fields, not a copy of every chapter.
+        with READER_IO_LOCK:
+            book = read_book_base(book_id)
+            library = book.get("library")
+            cover_name = book.get("cover_name", "")
+        if isinstance(library, dict) and library.get("cover"):
+            try:
+                image = reader_records.decode_cover(library["cover"])
+            except (ValueError, TypeError):
+                pass  # A damaged custom thumbnail must not hide the original cover.
+            else:
+                return send_file(BytesIO(image), mimetype="image/jpeg")
         if not cover_name or Path(cover_name).name != cover_name:
             return jsonify({"error": "封面不存在"}), 404
         cover_path = book_dir(book_id) / cover_name
@@ -8996,13 +9037,6 @@ def api_txt_chapter_split(book_id, chapter_index):
         return jsonify({"error": str(exc)}), 400
 
 
-def validate_book_note(note):
-    if (not isinstance(note, dict) or set(note) != {"text", "revision"}
-            or not isinstance(note["text"], str) or len(note["text"].encode("utf-16-le")) > 40000
-            or not isinstance(note["revision"], str) or not re.fullmatch(r"[a-f0-9]{32}", note["revision"])):
-        raise ValueError("随手记格式无效或超过 20000 字")
-
-
 @app.route("/api/books/<book_id>/note", methods=["GET", "PUT"])
 @serialize_book_write
 def api_book_note(book_id):
@@ -9016,7 +9050,7 @@ def api_book_note(book_id):
             path = book_dir(book_id) / "note.json"
             try:
                 note = json.loads(path.read_text(encoding="utf-8"))
-                validate_book_note(note)
+                reader_records.validate_book_note(note)
             except FileNotFoundError:
                 note = {"text": "", "revision": ""}
         if request.method == "PUT":
@@ -9024,7 +9058,7 @@ def api_book_note(book_id):
             if data.get("revision") != note["revision"]:
                 return jsonify({"error": "其他设备已修改随手记", "note": note}), 409
             updated = {"text": data.get("text"), "revision": uuid.uuid4().hex}
-            validate_book_note(updated)
+            reader_records.validate_book_note(updated)
             if note["text"] != updated["text"]:
                 write_json_atomic(path, updated)
                 note = updated
@@ -9652,6 +9686,8 @@ def api_translate():
 
 
 reader_backup.install(app, sys.modules[__name__])
+reader_annotations.install(app, sys.modules[__name__])
+reader_health.install(app, sys.modules[__name__])
 pdf_translation.install(app, BASE_DIR / "pdf_data", require_auth, load_config, LANGUAGES)
 
 

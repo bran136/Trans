@@ -78,7 +78,16 @@ function setupReaderPages() {
     }
     anchorLine = 0;
     scrollOffset = null;
-    anchor = element;
+    // A passage may be repainted after deletion or a search. Retain the
+    // sentence and line as the resize anchor, never a disposable wrapper.
+    const sentence = element.matches?.("u.reader-line") && element.closest(".reader-sentence");
+    if (sentence) {
+      const top = element.getClientRects()[0]?.top;
+      const line = Array.from(sentence.getClientRects()).findIndex((rect, i) =>
+        rect.top <= top && rect.bottom >= top && spreadOf(sentence, i) === target);
+      anchorLine = Math.max(0, line);
+    }
+    anchor = sentence || element;
     if (target !== spread) display(target, behavior === "smooth" && Math.abs(target - spread) === 1);
   }
 
@@ -220,6 +229,7 @@ function setupReaderPages() {
   });
   viewport.addEventListener("pointermove", event => {
     if (!gesture || gesture.id !== event.pointerId) return;
+    if (!gesture.dx && !getSelection()?.isCollapsed) { gesture = null; return; }
     const dx = event.clientX - gesture.x;
     const dy = Math.abs(event.clientY - gesture.y);
     if (!gesture.dx && dy >= 9 && dy > Math.abs(dx)) {
@@ -245,7 +255,7 @@ function setupReaderPages() {
   viewport.addEventListener("pointercancel", finish);
   viewport.addEventListener("click", event => {
     if (!active() || !event.detail) return;
-    if (!suppressClick && (event.target.closest("button,a") || !getSelection()?.isCollapsed)) return;
+    if (!suppressClick && (event.target.closest("button,a,img") || !getSelection()?.isCollapsed)) return;
     const x = (event.clientX - viewport.getBoundingClientRect().left) / viewport.clientWidth;
     if (!suppressClick && x > .15 && x < .85) return;
     event.preventDefault();
@@ -253,4 +263,30 @@ function setupReaderPages() {
     if (!suppressClick) turn(x < .5 ? -1 : 1);
   }, true);
   return { enabled, atEnd, open, follow, preservePosition, last: () => land(Infinity, false) };
+}
+
+// All typography sliders reflow around the same reading position. Range inputs
+// enforce min/max and step for stored values as well as pointer/keyboard edits.
+function setupReadingSliders(pages) {
+  const weights = { 300: "偏细", 400: "标准", 500: "稍粗", 600: "较粗", 700: "粗体" };
+  const controls = [
+    ["font", "readerFontSize", "--reader-font-size", "px"],
+    ["lineHeight", "readerLineHeight", "--reader-line-height", ""],
+    ["paragraphSpacing", "readerParagraphSpacing", "--reader-paragraph-spacing", "em"],
+    ["fontWeight", "readerFontWeight", "--reader-font-weight", ""],
+  ];
+  for (const [id, key, property, unit] of controls) {
+    const input = $(id + "Input");
+    const saved = localStorage.getItem(key);
+    if (saved && Number.isFinite(Number(saved))) input.value = saved;
+    function apply() {
+      const label = id === "fontWeight" ? weights[input.value] : Number(input.step) < 1 ? input.valueAsNumber.toFixed(2) + " 倍" : input.value;
+      $(id + "Value").textContent = label;
+      input.setAttribute("aria-valuetext", label);
+      pages.preservePosition(() => $("bookContent").style.setProperty(property, input.value + unit));
+    }
+    input.addEventListener("input", apply);
+    input.addEventListener("change", () => localStorage.setItem(key, input.value));
+    apply();
+  }
 }
