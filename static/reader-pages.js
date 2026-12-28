@@ -101,6 +101,32 @@ function setupReaderPages() {
     return low;
   }
 
+  // A question refers to the highlighted sentence if it is still on screen.
+  // Otherwise use the first visible text, including a continuation across pages.
+  function questionSentence() {
+    const spans = readerState.sentenceElements;
+    const current = readerState.currentSentence;
+    if (!spans.length) return -1;
+    if (enabled()) {
+      if (!stride) return -1;
+      const reaches = span => spreadOf(span, Infinity) >= spread;
+      if (spans[current] && reaches(spans[current]) && spreadOf(spans[current]) <= spread) return current;
+      const first = firstMatching(spans, reaches);
+      return spans[first] && spreadOf(spans[first]) <= spread ? first : -1;
+    }
+    const bounds = viewport.getBoundingClientRect();
+    const top = Math.max(0, bounds.top, $("listenToolbar").getBoundingClientRect().bottom);
+    const bottom = Math.min(bounds.bottom, window.innerHeight);
+    if (bottom <= top) return -1;
+    const visible = span => {
+      const rect = span.getBoundingClientRect();
+      return rect.bottom > top && rect.top < bottom && rect.bottom > rect.top;
+    };
+    if (spans[current] && visible(spans[current])) return current;
+    const first = firstMatching(spans, span => span.getBoundingClientRect().bottom > top);
+    return spans[first] && visible(spans[first]) ? first : -1;
+  }
+
   function land(index, animate = true) {
     scrollOffset = null;
     display(index, animate);
@@ -218,7 +244,7 @@ function setupReaderPages() {
   }
   document.addEventListener("keydown", event => {
     if (!active() || readerState.actionConfirmResolve || event.defaultPrevented || event.shiftKey || event.altKey || event.metaKey || event.ctrlKey
-        || document.querySelector("dialog[open]") || event.target.closest("input,select,textarea,[contenteditable],#bookNotePanel")) return;
+        || document.querySelector("dialog[open]") || event.target.closest("input,select,textarea,[contenteditable],.reader-panel")) return;
     const direction = { ArrowLeft: -1, PageUp: -1, ArrowRight: 1, PageDown: 1 }[event.key];
     if (direction && !textSelection()) {
       event.preventDefault();
@@ -288,7 +314,8 @@ function setupReaderPages() {
     event.stopPropagation();
     if (!suppressClick) turn(x < .5 ? -1 : 1);
   }, true);
-  return { enabled, atEnd, open, follow, preservePosition, textSelection, last: () => land(Infinity, false) };
+  return { enabled, atEnd, open, follow, preservePosition, textSelection, questionSentence,
+    last: () => land(Infinity, false) };
 }
 
 // All typography sliders reflow around the same reading position. Range inputs

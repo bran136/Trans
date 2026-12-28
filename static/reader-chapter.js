@@ -24,6 +24,7 @@ async function openBook(bookId, chapter = 0, sentence = 0, addHistory = true, la
   stopListening(false);
   window.clearTimeout(readerState.saveTimer);
   readerState.saveTimer = null;
+  if (readerState.currentBookId) readerPanel.leave();
   readerState.displayedBookId = "";
   if (readerState.currentBookId !== bookId) readerNotes.close();
   readerState.currentBookId = bookId;
@@ -123,6 +124,7 @@ function showShelfView() {
   if (progressSnapshot) saveProgress(progressSnapshot);
   $("readingView").hidden = true;
   $("shelfView").hidden = false;
+  readerPanel.leave();
   readerState.currentBookId = "";
   readerState.currentBook = null;
   readerHighlights.dismiss();
@@ -197,7 +199,10 @@ async function loadChapter(chapterIndex, sentenceIndex = 0, expectedRevision = n
   if (!readerState.currentBookId) return false;
   const navigationRequest = ++readerState.navigationRequest;
   const bookId = readerState.currentBookId;
-  const isCurrent = () => readerState.currentBookId === bookId && navigationRequest === readerState.navigationRequest;
+  // A source jump may have been confirmed before the reader started new audio.
+  const playback = readerState.ttsToken;
+  const isCurrent = () => readerState.currentBookId === bookId && navigationRequest === readerState.navigationRequest
+    && (expectedRevision === null || playback === readerState.ttsToken);
   const normalizedChapterIndex = Number(chapterIndex);
   const data = await api(`/api/books/${bookId}/chapters/${normalizedChapterIndex}`).catch((error) => {
     if (isCurrent()) throw error;

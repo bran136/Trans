@@ -8,6 +8,7 @@ import zipfile
 
 from flask import jsonify, request
 
+import reader_chat_store as chats
 import reader_records as records
 import reader_search
 
@@ -116,6 +117,13 @@ def inspect(b, identity, detail):
     check_records(book, directory, report)
     check_indexes(b, book, directory, invalid, report, detail, valid_source)
     if detail:
+        chat_path = directory / chats.CHAT_FILE
+        if chat_path.exists() or chat_path.is_symlink():
+            try:
+                count = chats.snapshot_info(chat_path, book)["chat_count"]
+                report("AI 对话", f"{count} 个")
+            except (OSError, ValueError):
+                report("AI 对话", "记录异常，请核对备份", True)
         try:
             message, limited = fixed_audio(b, identity, len(chapters))
             report("固定音频", message, limited=limited)

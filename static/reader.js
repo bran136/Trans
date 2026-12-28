@@ -127,7 +127,7 @@ function setupReaderViewport() {
   const notice = $("readerProgressNotice");
   const chapters = [$("prevChapterBtn"), $("chapterSelectBtn"), $("nextChapterBtn")];
   const menu = $("pageMenu");
-  const note = $("bookNoteBtn");
+  const panels = $("readingPanels");
 
   function expandMenu(open) {
     document.body.classList.toggle("page-menu-open", open);
@@ -141,12 +141,12 @@ function setupReaderViewport() {
       expandMenu(false);
       menu.hidden = !compact;
       if (compact) {
-        footer.append(note);
+        footer.append(panels);
         toolbar.append(navigation);
         reading.prepend(notice);
       } else {
         topbar.append(navigation);
-        toolbar.append(note, notice);
+        toolbar.append(panels, notice);
       }
     }
     // Move the original controls so chapter selection and search keep their state.
@@ -209,7 +209,8 @@ function openReaderDialog(dialog) {
     }
   }
 }
-function markUserScrollIntent() {
+function markUserScrollIntent(event) {
+  if (event?.target?.closest?.(".reader-panel")) return;
   readerState.lastUserScrollAt = Date.now();
   if (!readerState.reading && !document.querySelector("dialog[open]")) {
     readerState.progressFollowsAudio = false;
@@ -418,7 +419,7 @@ window.addEventListener("pointerdown", (event) => {
 }, { passive: true });
 window.addEventListener("keydown", (event) => {
   if (["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "].includes(event.key)) {
-    markUserScrollIntent();
+    markUserScrollIntent(event);
   }
 });
 document.addEventListener("visibilitychange", () => {
@@ -486,15 +487,40 @@ document.querySelectorAll(".reader-dialog").forEach((dialog) => {
   });
 });
 $("logoutBtn").addEventListener("click", async () => {
-  stopListening(false);
-  // The statistics endpoint needs this session; send before revoking it.
-  await Promise.allSettled([flushPendingProgress(), ...readerState.statisticsRequests]);
-  readerState.wakeLockWanted = false;
-  readerState.offlineDownloadWakeLockWanted = false;
-  releaseReaderWakeLock();
-  await api("/logout", { method: "POST", body: "{}" });
-  readerNotes.signOut();
-  window.location.href = "/login";
+  const button = $("logoutBtn");
+  if (button.disabled || readerState.actionConfirmResolve) return;
+  const finish = window.TransUI.busyButton(button);
+  const shell = document.querySelector(".reader-shell");
+  // Keep the editor stable while its last save is pending. Confirmation
+  // dialogs are outside the shell and remain available.
+  shell.inert = true;
+  let retry = false;
+  try {
+    if (!await readerNotes.prepareSignOut()) return;
+    stopListening(false);
+    // The statistics endpoint needs this session; send before revoking it.
+    await Promise.allSettled([flushPendingProgress(), ...readerState.statisticsRequests]);
+    readerState.wakeLockWanted = false;
+    readerState.offlineDownloadWakeLockWanted = false;
+    releaseReaderWakeLock();
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), 15000);
+    try {
+      await api("/logout", { method: "POST", body: "{}", signal: controller.signal });
+    } finally {
+      window.clearTimeout(timeout);
+    }
+    readerNotes.signOut();
+    readerChat.signOut();
+    window.location.href = "/login";
+  } catch {
+    retry = await requestActionConfirmation({ title: "无法确认退出状态",
+      message: "请检查网络连接后重试。本地草稿仍保留。", confirmLabel: "重试" });
+  } finally {
+    shell.inert = false;
+    finish();
+  }
+  if (retry) button.click();
 });
 
 const readerPages = setupReaderPages();

@@ -22,9 +22,10 @@ const state = {
   currentResults: [],
   resultContext: null,
   balanceTimer: null,
-  balanceRetryTimer: null,
+  balanceRefreshAt: 0,
+  balanceLoading: null,
+  balanceError: "",
   deepseekBalance: null,
-  deepseekBalanceLoadedAt: 0,
   sourceAutoMode: true,
   targetAutoMode: true,
   resultPanelCollapsed: {},
@@ -74,7 +75,9 @@ async function api(path, options = {}) {
   });
   if (!response.ok) {
     const data = await response.json().catch(() => ({}));
-    throw new Error(data.error || `请求失败：${response.status}`);
+    const error = new Error(data?.error || `请求失败：${response.status}`);
+    error.status = response.status;
+    throw error;
   }
   return response.json();
 }
@@ -188,8 +191,9 @@ function renderEngines() {
 
 function formatDeepSeekBalance() {
   const balance = state.deepseekBalance;
-  if (!balance) return "(余额查询失败)";
-  if (!balance.total_balance || !balance.currency) return "(余额未知)";
+  if (!state.config?.deepseek?.api_key_configured) return "(未配置 API Key)";
+  if (!balance) return state.balanceError || "(余额查询中…)";
+  if (balance.total_balance == null || balance.total_balance === "" || !balance.currency) return "(余额未知)";
   const symbol = balance.currency === "CNY" ? "¥" : `${balance.currency} `;
   return `(${symbol}${balance.total_balance} · ${formatBalanceTime(balance.updated_at)})`;
 }
@@ -325,32 +329,47 @@ function closeClearCacheConfirmation() {
   if (previousFocus?.isConnected) window.setTimeout(() => previousFocus.focus(), 0);
 }
 
-async function loadDeepSeekBalance() {
-  if (document.hidden) return;
-  window.clearTimeout(state.balanceRetryTimer);
+async function loadDeepSeekBalance(retry = false) {
+  const settings = state.config?.deepseek;
+  if (document.hidden || !settings?.enabled || !settings.api_key_configured || state.balanceLoading === settings) return;
+  window.clearTimeout(state.balanceTimer);
+  state.balanceLoading = settings;
+  let delay = 15 * 60;
+  let retrySoon = false;
   try {
     const data = await api("/api/deepseek/balance");
+    if (settings !== state.config.deepseek) return;
     state.deepseekBalance = data.balance;
-    state.deepseekBalanceLoadedAt = Date.now();
+    state.balanceError = "";
+    delay = data.refresh_after || delay;
   } catch (error) {
+    if (settings !== state.config.deepseek) return;
     state.deepseekBalance = null;
-    state.balanceRetryTimer = window.setTimeout(loadDeepSeekBalance, 15 * 1000);
+    state.balanceError = error.status === 400 ? "(请检查 API Key)" : "(余额查询失败)";
+    if ([400, 401, 403].includes(error.status)) delay = Infinity;
+    else if (!retry) {
+      retrySoon = true;
+      delay = 15;
+    }
+  } finally {
+    if (state.balanceLoading === settings) state.balanceLoading = null;
   }
   renderDeepSeekBalance();
+  state.balanceRefreshAt = Date.now() + delay * 1000;
+  if (Number.isFinite(delay)) state.balanceTimer = window.setTimeout(() => loadDeepSeekBalance(retrySoon), delay * 1000);
 }
 
 function startBalanceRefresh() {
-  window.clearInterval(state.balanceTimer);
-  window.clearTimeout(state.balanceRetryTimer);
+  window.clearTimeout(state.balanceTimer);
+  state.balanceRefreshAt = 0;
+  state.deepseekBalance = null;
+  state.balanceError = "";
+  renderDeepSeekBalance();
   loadDeepSeekBalance();
-  state.balanceTimer = window.setInterval(loadDeepSeekBalance, 15 * 60 * 1000);
 }
 
 function refreshBalanceWhenVisible() {
-  if (document.hidden) return;
-  if (Date.now() - state.deepseekBalanceLoadedAt >= 15 * 60 * 1000) {
-    loadDeepSeekBalance();
-  }
+  if (!document.hidden && Date.now() >= state.balanceRefreshAt) loadDeepSeekBalance();
 }
 
 function renderResults(results) {
@@ -773,6 +792,8 @@ async function translateGoogle(text, source, target) {
     });
     return { text: data.text, detectedSource: data.detectedSource };
   } catch (error) {
+    // A rejected session, disabled engine or invalid input must not trigger a second transmission.
+    if (error.status !== 502 && !(error instanceof TypeError)) throw error;
     serverError = error;
   }
   try {
@@ -1066,7 +1087,10 @@ async function saveConfig() {
     const data = await api("/api/config", { method: "PUT", body: JSON.stringify(payload) });
     state.config = data.config;
     state.configRevision++;
-    await bootstrap();
+    for (const engine of state.engines) engine.enabled = state.config[engine.id].enabled;
+    renderEngines();
+    renderConfig();
+    startBalanceRefresh();
     await loadDeepSeekCacheStatus();
     setConfigMessage("配置已保存", "success");
     scheduleTranslate(0);

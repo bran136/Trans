@@ -529,6 +529,15 @@ test('paged reading preserves the sentence when a spread narrows and keeps audio
   const source = fs.readFileSync(path.join(__dirname, '../static/reader-pages.js'), 'utf8');
   const pages = vm.runInContext(source + '\nsetupReaderPages()', context);
   assert.equal($('pageNumber').textContent, '1–2 / 5 页');
+  assert.equal(pages.questionSentence(), 0);
+  // A highlighted sentence remains the target even if it continues on page 3.
+  const second = readerState.sentenceElements[1];
+  readerState.sentenceElements[1] = { getClientRects: () => [{ left: 950 }, { left: 1000 }] };
+  readerState.currentSentence = 1;
+  assert.equal(pages.questionSentence(), 1);
+  readerState.currentSentence = 4;
+  assert.equal(pages.questionSentence(), 0);
+  readerState.sentenceElements[1] = second;
   // Long press before WebKit starts reporting a selection, then a drag
   // where selection starts after pointer capture. Neither should turn a page.
   let captured = false;
@@ -583,6 +592,11 @@ test('paged reading preserves the sentence when a spread narrows and keeps audio
   await settle();
   assert.equal($('pageNumber').textContent, '2 / 3 页');
   assert.equal(pages.atEnd(), false);
+  assert.equal(pages.questionSentence(), -1); // This page contains just the figure.
+  readerState.sentenceElements[0] = { getClientRects: () => [{ left: 0 }, { left: 500 }] };
+  assert.equal(pages.questionSentence(), 0); // Continuation from page 1.
+  readerState.sentenceElements = [span(2)];
+  assert.equal(pages.questionSentence(), -1);
   flow.lastElementChild = span(0);
   pages.open(0);
   assert.equal(pages.atEnd(), true);
@@ -592,7 +606,7 @@ test('switching modes and resizing text keep the first visible sentence at its s
   const $ = dom(), viewport = $('bookContent'), view = $('readingView');
   view.hidden = false;
   view.classList.toggle = (name, on) => on ? view.classList.add(name) : view.classList.remove(name);
-  viewport.getBoundingClientRect = () => ({ top: 30 });
+  viewport.getBoundingClientRect = () => ({ top: 30, bottom: 500 });
   $('listenToolbar').getBoundingClientRect = () => ({ bottom: 0 });
   let position = 2980;
   const row = { dataset: { index: '0' }, getBoundingClientRect: () => ({
@@ -605,11 +619,26 @@ test('switching modes and resizing text keep the first visible sentence at its s
   $('readingMode').children = modes;
   for (const id of ['bookFlow', 'bookContent', 'prevPage', 'nextPage']) $(id).addEventListener = () => {};
   class Observer { observe() {} }
-  const context = vm.createContext({ $, readerState: { sentenceElements: [row] },
+  const context = vm.createContext({ $, readerState: { sentenceElements: [row] }, window: { innerHeight: 660 },
     localStorage: { getItem() {}, setItem() {} }, document: { addEventListener() {} },
     ResizeObserver: Observer, MutationObserver: Observer });
   const source = fs.readFileSync(path.join(__dirname, '../static/reader-pages.js'), 'utf8');
   const pages = vm.runInContext(source + '\nsetupReaderPages()', context);
+  viewport.scrollTop = 2510;
+  assert.equal(pages.questionSentence(), -1);
+  viewport.scrollTop++;
+  assert.equal(pages.questionSentence(), 0);
+  viewport.scrollTop = 2980;
+  const state = context.readerState;
+  state.sentenceElements = [row, { getBoundingClientRect: () => ({ top: 90, bottom: 120 }) },
+    { getBoundingClientRect: () => ({ top: 130, bottom: 145 }) }];
+  state.currentSentence = 1;
+  assert.equal(pages.questionSentence(), 1); // A click beats the bottom or top of the viewport.
+  state.currentSentence = 0;
+  viewport.scrollTop = 3020;
+  assert.equal(pages.questionSentence(), 1); // The old highlight has scrolled out.
+  state.sentenceElements = [row];
+  assert.equal(pages.questionSentence(), -1);
   viewport.scrollTop = 3000;
   modes[0].click();
   assert.equal(viewport.scrollTop, 0);
@@ -619,7 +648,61 @@ test('switching modes and resizing text keep the first visible sentence at its s
   assert.equal(viewport.scrollTop, 3500);
 });
 
-test('book notes debounce edits, detect lost acknowledgements and release deleted drafts', async () => {
+test('book questions follow audio without stopping it until a confirmed source jump', async () => {
+  const $ = dom(), actions = [];
+  $('bookChatBtn').addEventListener = $('closeBookChat').addEventListener = () => {};
+  const state = { currentBookId: 'a', displayedBookId: 'a', currentBook: { content_revision: 'v1' },
+    currentChapter: 3, currentSentence: 2, sentenceElements: [{}, {}, {}], progressSession: {}, reading: true };
+  let confirm;
+  const context = vm.createContext({ $, readerState: state,
+    setupPanelDivider() {}, setupChatKeyboard() {}, MutationObserver: class { observe() {} },
+    readerNotes: { close() {} }, readerChat: { open() {} },
+    readerPages: { preservePosition: fn => fn(), questionSentence: () => 1 },
+    scrollActiveSentence(behavior) { actions.push(behavior); },
+    requestActionConfirmation: () => new Promise(resolve => { confirm = resolve; }),
+    stopListening() { actions.push('stop'); },
+    loadChapter(...args) { actions.push(args); return true; } });
+  const source = fs.readFileSync(path.join(__dirname, '../static/reader-panel.js'), 'utf8');
+  const panel = vm.runInContext(source.slice(source.indexOf('const readerPanel =')) + '\nreaderPanel', context);
+  panel.open();
+  assert.deepEqual({ ...panel.position() }, { chapter: 3, sentence: 2 });
+  const target = { chapter: 1, sentence: 7 };
+  await assert.rejects(panel.jump(target, 'v0'), /正文已更新/);
+  const cancelled = panel.jump(target, 'v1');
+  confirm(false);
+  assert.equal(await cancelled, false);
+  const stale = panel.jump(target, 'v1');
+  state.progressSession = {};
+  confirm(true);
+  assert.equal(await stale, false);
+  assert.deepEqual(actions, []);
+  const accepted = panel.jump(target, 'v1');
+  confirm(true);
+  assert.equal(await accepted, true);
+  assert.deepEqual(actions, ['stop', [1, 7, 'v1']]);
+  state.reading = false;
+  assert.deepEqual({ ...panel.position() }, { chapter: 3, sentence: 1 });
+  assert.equal(await panel.jump({ chapter: 2, sentence: 0 }, 'v1'), true);
+  assert.deepEqual(actions.slice(2), [[2, 0, 'v1'], 'instant']);
+  context.loadChapter = () => false;
+  assert.equal(await panel.jump({ chapter: 2, sentence: 0 }, 'v1'), false);
+  assert.equal(actions.length, 4);
+});
+
+test('a delayed source jump cannot replace the chapter of a newer listening session', async () => {
+  const readerState = { currentBookId: 'a', currentChapter: 3, navigationRequest: 0, ttsToken: 1 };
+  let finish;
+  const context = vm.createContext({ readerState, api: () => new Promise(resolve => { finish = resolve; }) });
+  vm.runInContext(code('reader-chapter.js', 'async function loadChapter(', 'function renderEpubSentence('), context);
+  const jump = context.loadChapter(1, 7, 'v1');
+  readerState.ttsToken++;
+  readerState.reading = true;
+  finish({ book: { content_revision: 'v1' }, chapter: { index: 1 } });
+  assert.equal(await jump, false);
+  assert.equal(readerState.currentChapter, 3);
+});
+
+async function openedNotes() {
   const get = dom(), timers = clock(), requests = [];
   const $ = id => {
     const node = get(id);
@@ -638,6 +721,7 @@ test('book notes debounce edits, detect lost acknowledgements and release delete
     localStorage: { getItem: key => stored.get(key) ?? null, setItem: (key, value) => stored.set(key, value),
       removeItem: key => stored.delete(key) },
     readerState: { currentBookId: 'book', displayedBookId: 'book' },
+    readerPanel: { show(panel) { panel.hidden = false; } },
     readerPages: { preservePosition: change => change() }, MutationObserver: class { observe() {} },
     api: async (path, options) => {
       if (!options.body) return { text: 'original', revision: 'v1' };
@@ -646,7 +730,8 @@ test('book notes debounce edits, detect lost acknowledgements and release delete
       return new Promise((_, reject) => options.signal.addEventListener('abort', () => reject(new Error())));
     },
   });
-  const notes = vm.runInContext(code('reader-tools.js', 'const readerNotes =', '// The desktop divider') + '\nreaderNotes', context);
+  const source = fs.readFileSync(path.join(__dirname, '../static/reader-tools.js'), 'utf8');
+  const notes = vm.runInContext(source.slice(source.indexOf('const readerNotes =')) + '\nreaderNotes', context);
   $('bookNoteBtn').listeners.click();
   await settle();
   const field = $('bookNoteText');
@@ -657,6 +742,11 @@ test('book notes debounce edits, detect lost acknowledgements and release delete
     timers.clearTimeout(id);
     fn();
   }
+  return { $, context, timers, requests, notes, window, field, stored, input, fire };
+}
+
+test('book notes debounce edits, detect lost acknowledgements and release deleted drafts', async () => {
+  const { $, context, timers, requests, notes, window, field, stored, input, fire } = await openedNotes();
   field.listeners.compositionstart();
   input('草');
   assert.equal(timers.timers.size, 0);
@@ -719,6 +809,93 @@ test('book notes debounce edits, detect lost acknowledgements and release delete
   assert.equal($('bookNoteStatus').textContent, '已保存');
 });
 
+test('undo during a rejected note save suppresses only obsolete book lock warnings', async () => {
+  for (const status of [409, 423, 401, 500]) {
+    const { $, context, input, fire } = await openedNotes();
+    let rejectWrite;
+    context.api = () => new Promise((resolve, reject) => { rejectWrite = reject; });
+    input('暂时的修改');
+    fire();
+    input('original');
+    rejectWrite(Object.assign(Error('保存失败'), { status }));
+    await settle();
+    assert.equal($('bookNoteError').hidden, status === 409 || status === 423);
+    assert.equal($('bookNoteStatus').textContent, status === 500 ? '未保存' : '已保存');
+  }
+});
+
+async function logoutWithNotes() {
+  const view = await openedNotes();
+  const { $, context, timers, window } = view;
+  Object.assign(window, timers, { location: {}, TransUI: createFeedback(timers) });
+  Object.assign(context, {
+    stopListening() {}, flushPendingProgress() {}, releaseReaderWakeLock() {}, readerChat: { signOut() {} },
+    localStorage: Object.create({
+      getItem(key) { return this[key] ?? null; }, setItem(key, value) { this[key] = value; },
+      removeItem(key) { delete this[key]; },
+    }),
+  });
+  context.document.querySelector = () => $('shell');
+  context.readerState.statisticsRequests = new Set();
+  vm.runInContext(code('reader.js', '$("logoutBtn").addEventListener', 'const readerPages ='), context);
+  return { ...view, logout: $('logoutBtn').listeners.click };
+}
+
+test('reader logout waits for the in-flight note and its last pending edit', async () => {
+  const { $, context, input, fire, logout, window } = await logoutWithNotes();
+  const calls = [];
+  let finish;
+  context.api = (path, options) => {
+    if (path === '/logout') { calls.push(path); return; }
+    calls.push(JSON.parse(options.body));
+    return new Promise(resolve => { finish = resolve; });
+  };
+  input('编辑中');
+  fire();
+  input('**最后一版**');
+  const exiting = logout();
+  await logout(); // A double click must not start a second sign-out.
+  assert.deepEqual(calls, [{ text: '编辑中', revision: 'v1' }]);
+  finish({ revision: 'v2' });
+  await settle();
+  assert.deepEqual(calls[1], { text: '**最后一版**', revision: 'v2' });
+  assert.equal(calls.length, 2);
+  finish({ revision: 'v3' });
+  await exiting;
+  assert.equal(calls[2], '/logout');
+  assert.equal(window.location.href, '/login');
+  assert.equal($('shell').inert, false);
+});
+
+test('reader logout checks sibling drafts and requires consent before discarding a conflict', async () => {
+  const { $, context, input, logout, window } = await logoutWithNotes();
+  const storage = context.localStorage, sibling = 'readerDraft:login:other';
+  storage.setItem(sibling, '其他标签页');
+  storage.setItem('readerDraft:previous:other', '其他登录');
+  let revoked = false, approve = false;
+  const warnings = [];
+  context.requestActionConfirmation = async options => { warnings.push(options.message); return approve; };
+  context.api = async path => {
+    if (path === '/logout') { revoked = true; return; }
+    throw Object.assign(Error('冲突'), { status: 409, data: { note: { text: '远端', revision: 'v2' } } });
+  };
+  await logout();
+  assert.match(warnings[0], /其他页面/);
+  assert.equal(storage.getItem(sibling), '其他标签页');
+  input('刚写的内容');
+  await logout();
+  assert.match(warnings[1], /冲突/);
+  assert.equal(revoked, false);
+  assert.equal($('remoteNote').value, '远端');
+  assert.equal($('shell').inert, false);
+  assert.equal(JSON.parse(storage.getItem('readerDraft:login:book')).text, '刚写的内容');
+  approve = true;
+  await logout();
+  assert.equal(revoked, true);
+  assert.deepEqual(Object.keys(storage), ['readerDraft:previous:other']);
+  window.listeners.beforeunload({ preventDefault: () => assert.fail('confirmed discard prompted again') });
+});
+
 test('inline notes preserve Markdown offsets and only link explicit web addresses', () => {
   const context = vm.createContext({ URL });
   vm.runInContext(code('reader-note.js', 'function* noteInlineTokens(', 'function createNoteEditor('), context);
@@ -770,4 +947,39 @@ test('note list markers cannot consume inline formatting and tasks continue unch
   assert.equal(enter('- [x] 已读'), '- [x] 已读\n- [ ] ');
   for (const line of ['- ', '* ', '10. ', '- [ ] ']) assert.equal(enter(line), '');
   assert.equal(enter('普通段落'), undefined);
+});
+
+test('editing either reading panel leaves the paused listening position intact', () => {
+  const readerState = { progressFollowsAudio: true, reading: false, lastUserScrollAt: 0 };
+  const mark = vm.runInNewContext(
+    code('reader.js', 'function markUserScrollIntent', 'function shouldKeepReaderAwake') + 'markUserScrollIntent',
+    { readerState, document: { querySelector: () => null } });
+  mark({ target: { closest: selector => selector === '.reader-panel' } });
+  assert.equal(readerState.progressFollowsAudio, true);
+  assert.equal(readerState.lastUserScrollAt, 0);
+  mark();
+  assert.equal(readerState.progressFollowsAudio, false);
+});
+
+test('soft keyboard exposes the title field without moving the book or lifting the row twice', () => {
+  const $ = dom(), panel = $('bookChatPanel'), events = {}, viewport = { height: 280, offsetTop: 0, scale: 1 };
+  const title = { matches: () => true, getBoundingClientRect: () => ({ bottom: 370 - (parseFloat(panel.style.bottom) || 0) }) };
+  const document = { activeElement: title };
+  const frames = [];
+  panel.style = {};
+  panel.hidden = false;
+  panel.contains = element => element === title;
+  panel.addEventListener = viewport.addEventListener = (event, fn) => { events[event] = fn; };
+  panel.classList.toggle = (name, set) => panel.classList[set ? 'add' : 'remove'](name);
+  vm.runInNewContext(code('reader-panel.js', 'function setupChatKeyboard', 'const readerPanel =') + 'setupChatKeyboard(panel)',
+    { $, panel, document, window: { visualViewport: viewport }, requestAnimationFrame: fn => frames.push(fn) });
+  for (const name of ['focusin', 'resize']) {
+    events[name]();
+    frames.shift()();
+    assert.equal(panel.style.bottom, '98px');
+  }
+  document.activeElement = null;
+  events.focusout();
+  frames.shift()();
+  assert.equal(panel.style.bottom, '');
 });

@@ -35,10 +35,11 @@ def install(app, b):
         if not b.require_auth():
             return jsonify({"error": "unauthorized"}), 401
         try:
-            config = b.load_config()
-            previous_profile = (tts_offline_profile_key(config["reader_tts"]), config["reader_tts"].get("chunk_chars"))
-            updated = b.update_reader_tts_config(config, b.request_json_object())
-            b.save_config(updated)
+            payload = b.request_json_object()
+            with b.CONFIG_IO_LOCK:
+                config = b.load_config()
+                previous_profile = (tts_offline_profile_key(config["reader_tts"]), config["reader_tts"].get("chunk_chars"))
+                updated = b.update_reader_tts_config(config, payload)
             if previous_profile != (tts_offline_profile_key(updated["reader_tts"]), updated["reader_tts"].get("chunk_chars")):
                 b.schedule_tts_cache_stats_refresh(book_ids={book["id"] for book in load_book_index()})
             app.logger.info("reader tts config updated ip=%s", request.remote_addr)

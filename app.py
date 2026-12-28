@@ -44,6 +44,7 @@ from werkzeug.exceptions import BadRequest, RequestEntityTooLarge
 import account_api
 import pdf_translation
 import reader_annotations
+import reader_chat_api
 import reader_api
 import reader_backup
 import reader_health
@@ -152,6 +153,11 @@ RUNTIME_BACKEND_FINGERPRINT = content_fingerprint((
     BASE_DIR / "reader_backup.py",
     BASE_DIR / "reader_records.py",
     BASE_DIR / "reader_annotations.py",
+    BASE_DIR / "reader_chat_api.py",
+    BASE_DIR / "reader_chat_store.py",
+    BASE_DIR / "reader_chat_context.py",
+    BASE_DIR / "reader_chat_provider.py",
+    BASE_DIR / "reader_chat_web.py",
     BASE_DIR / "reader_health.py",
     BASE_DIR / "backup_crypto.py",
     BASE_DIR / "backup_settings.py",
@@ -187,6 +193,10 @@ BUILD_VERSION_FILES = (
     BASE_DIR / "static" / "passkeys.js",
     BASE_DIR / "static" / "login.js",
     BASE_DIR / "templates" / "_reader_styles.html",
+    BASE_DIR / "templates" / "_reader_chat.html",
+    BASE_DIR / "static" / "reader-panel.js",
+    BASE_DIR / "static" / "reader-chat.js",
+    BASE_DIR / "static" / "reader-chat.css",
     BASE_DIR / "static" / "reader-content.css",
     BASE_DIR / "static" / "reader-dialogs.css",
     BASE_DIR / "static" / "reader-settings.css",
@@ -246,7 +256,7 @@ MIMO_BALANCE_URL = "https://api.xiaomimimo.com/v1/platform/balance"
 BALANCE_TTL = 15 * 60
 BALANCE_RETRY_INTERVAL = 15
 RESTART_COOLDOWN_SECONDS = 30
-DEEPSEEK_BALANCE_CACHE = {"time": 0.0, "attempt_time": 0.0, "data": None}
+DEEPSEEK_BALANCE_CACHE = {"key_id": None, "attempt_time": 0.0, "data": None}
 MIMO_BALANCE_ATTEMPT = {"key_id": None, "time": 0.0}
 RESTART_STATE = {"time": 0.0}
 PROCESS_START_TIME = time.time()
@@ -260,6 +270,7 @@ BOOK_EXTENSION_ALIASES = {
     ".epub.zip": ".epub",
 }
 CONFIG_IO_LOCK = threading.RLock()
+DEEPSEEK_BALANCE_LOCK = threading.Lock()
 MIMO_BALANCE_LOCK = threading.Lock()
 TRANSLATION_CACHE_LOCK = threading.RLock()
 TRANSLATION_PENDING_LOCK = threading.Lock()
@@ -401,7 +412,8 @@ LANGUAGE_CODES = {language["code"] for language in LANGUAGES}
 
 
 def deep_merge(base, override):
-    merged = dict(base)
+    # apply_env and the settings forms mutate their result, even on first use.
+    merged = copy.deepcopy(base)
     for key, value in override.items():
         if isinstance(merged.get(key), dict):
             if isinstance(value, dict):
@@ -411,11 +423,18 @@ def deep_merge(base, override):
     return merged
 
 
+def dotenv_lines():
+    # File iteration splits physical lines only. Pasted text may contain
+    # Unicode paragraph separators that belong to the value.
+    try:
+        with (BASE_DIR / ".env").open(encoding="utf-8") as handle:
+            return [line.removesuffix("\n") for line in handle]
+    except FileNotFoundError:
+        return []
+
+
 def load_dotenv():
-    env_path = BASE_DIR / ".env"
-    if not env_path.exists():
-        return
-    for raw_line in env_path.read_text(encoding="utf-8").splitlines():
+    for raw_line in dotenv_lines():
         line = raw_line.strip()
         if not line or line.startswith("#") or "=" not in line:
             continue
@@ -576,10 +595,11 @@ def save_dotenv_values(values):
     with CONFIG_IO_LOCK:
         env_path = BASE_DIR / ".env"
         values = {key: clean_single_line_value(value) for key, value in values.items()}
-        existing = env_path.read_text(encoding="utf-8").splitlines() if env_path.exists() else []
+        if any("\0" in value for value in values.values()):
+            raise ValueError("配置值包含无效字符")
         seen = set()
         updated_lines = []
-        for line in existing:
+        for line in dotenv_lines():
             stripped = line.strip()
             if not stripped or stripped.startswith("#") or "=" not in line:
                 updated_lines.append(line)
@@ -587,15 +607,14 @@ def save_dotenv_values(values):
             key = line.split("=", 1)[0].strip()
             if key in values:
                 updated_lines.append(f"{key}={quote_env_value(values[key])}")
-                os.environ[key] = str(values[key])
                 seen.add(key)
             else:
                 updated_lines.append(line)
         for key, value in values.items():
             if key not in seen:
                 updated_lines.append(f"{key}={quote_env_value(value)}")
-                os.environ[key] = str(value)
         write_private_text_atomic(env_path, "\n".join(updated_lines).rstrip() + "\n")
+        os.environ.update(values)
 
 
 def normalize_deepseek_model(model):
@@ -670,6 +689,32 @@ def save_config(config):
             safe["reader_tts"].pop("api_key", None)
             safe["reader_tts"].pop("balance_cookie", None)
         write_json_atomic(CONFIG_FILE, safe, indent=2)
+
+
+def save_tool_config(config, env):
+    """Commit one form or restore under the same lock as configuration reads."""
+    with CONFIG_IO_LOCK:
+        paths = [CONFIG_FILE, BASE_DIR / ".env"]
+        before = {p: p.read_bytes() if p.exists() else None for p in paths}
+        environment = {key: os.environ.get(key) for key in env}
+        try:
+            save_config(config)
+            if env:
+                save_dotenv_values(env)
+        except Exception:
+            try:
+                for path, content in before.items():
+                    if content is None:
+                        path.unlink(missing_ok=True)
+                    elif not path.exists() or path.read_bytes() != content:
+                        write_private_bytes_atomic(path, content)
+            finally:
+                for key, value in environment.items():
+                    if value is None:
+                        os.environ.pop(key, None)
+                    else:
+                        os.environ[key] = value
+            raise
 
 
 def public_import_job(job):
@@ -1465,9 +1510,7 @@ def trusted_proxy_networks():
     # Environment-only deployments remain supported when the key is absent.
     configured = os.getenv("TRUSTED_PROXY_CIDRS", "")
     try:
-        lines = (BASE_DIR / ".env").read_text(encoding="utf-8").splitlines()
-    except FileNotFoundError:
-        lines = []
+        lines = dotenv_lines()
     except OSError:
         return ()  # An unreadable trust configuration must not broaden trust.
     for raw in lines:
@@ -1795,12 +1838,15 @@ def authenticated_session(password, state, *, fresh=False):
     record_login_client(state, password, new_login=True)
 
 
-def security_session_matches(password, state):
+def security_session_matches(password, state, *, login=None):
+    credentials = session if login is None else login
     version = authentication_version(password, state)
-    if not session.get("authenticated") or not secrets.compare_digest(
-            str(session.get("auth_version", "")).encode("utf-8"), version.encode("ascii")):
+    if not credentials.get("authenticated") or not secrets.compare_digest(
+            str(credentials.get("auth_version", "")).encode("utf-8"), version.encode("ascii")):
         return False
-    client_id = session.get("client_id")
+    client_id = credentials.get("client_id")
+    if login is not None and client_id is None:
+        return False  # Background checks run only after require_auth migrates legacy sessions.
     identifier = client_id if client_id is not None else legacy_client_identifier(version)
     if identifier is None:
         return False
@@ -2179,8 +2225,8 @@ def update_reader_tts_config(config, payload, *, persist=True):
     settings["timeout"] = int(parse_number(payload.get("timeout"), settings["timeout"], 5, 90))
     settings["chunk_chars"] = int(parse_number(payload.get("chunk_chars"), settings["chunk_chars"], 80, 800))
     settings["cache_enabled"] = bool(payload.get("cache_enabled", True))
-    if persist and env_updates:
-        save_dotenv_values(env_updates)
+    if persist:
+        save_tool_config(config, env_updates)
     return config
 
 
@@ -2234,8 +2280,8 @@ def update_nested_config(config, payload, *, persist=True):
         )
         target["timeout"] = int(parse_number(google.get("timeout"), target["timeout"], 5, 120))
 
-    if persist and env_updates:
-        save_dotenv_values(env_updates)
+    if persist:
+        save_tool_config(config, env_updates)
     return config
 
 
@@ -2707,15 +2753,18 @@ def fetch_deepseek_balance(config, force=False):
     settings = config["deepseek"]
     if not settings.get("api_key"):
         raise RuntimeError("DeepSeek API Key 未配置")
-    now = time.time()
-    cached = DEEPSEEK_BALANCE_CACHE["data"]
-    if not force and cached and now - DEEPSEEK_BALANCE_CACHE["time"] < BALANCE_TTL:
-        return cached
-    if not force and now - DEEPSEEK_BALANCE_CACHE["attempt_time"] < BALANCE_RETRY_INTERVAL:
-        if cached:
+    key_id = hashlib.sha256((settings["base_url"] + "\0" + settings["api_key"]).encode()).hexdigest()
+    cache = DEEPSEEK_BALANCE_CACHE
+    with DEEPSEEK_BALANCE_LOCK:
+        if cache["key_id"] != key_id:
+            cache.update(key_id=key_id, attempt_time=0.0, data=None)
+        now = time.time()
+        cached = cache["data"]
+        if not force and cached and 0 <= now - cached["updated_at"] < BALANCE_TTL:
             return cached
-        raise RuntimeError("DeepSeek 余额查询过于频繁，请稍后再试")
-    DEEPSEEK_BALANCE_CACHE["attempt_time"] = now
+        if not force and 0 <= now - cache["attempt_time"] < BALANCE_RETRY_INTERVAL:
+            raise RuntimeError("DeepSeek 余额查询过于频繁，请稍后再试")
+        cache["attempt_time"] = now
     response = requests.get(
         f"{settings['base_url'].rstrip('/')}/user/balance",
         headers={"Authorization": f"Bearer {settings['api_key']}"},
@@ -2727,15 +2776,19 @@ def fetch_deepseek_balance(config, force=False):
     balances = data.get("balance_infos") or []
     preferred = next((item for item in balances if item.get("currency") == "CNY"), None)
     preferred = preferred or (balances[0] if balances else {})
+    if not preferred.get("currency") or preferred.get("total_balance") in (None, ""):
+        raise RuntimeError("DeepSeek 余额接口返回数据不完整")
     result = {
         "available": bool(data.get("is_available")),
         "currency": preferred.get("currency", ""),
         "total_balance": preferred.get("total_balance", ""),
-        "updated_at": int(now),
+        "updated_at": int(time.time()),
         "ttl": BALANCE_TTL,
     }
-    DEEPSEEK_BALANCE_CACHE["time"] = now
-    DEEPSEEK_BALANCE_CACHE["data"] = result
+    with DEEPSEEK_BALANCE_LOCK:
+        if cache["key_id"] != key_id or cache["attempt_time"] != now:
+            raise RuntimeError("DeepSeek 余额查询已更新，请重新查询")
+        cache["data"] = result
     return result
 
 
@@ -3155,13 +3208,12 @@ def api_config():
     if not require_auth():
         return jsonify({"error": "unauthorized"}), 401
     try:
-        config = load_config()
         payload = request_json_object()
         if "app_password" in payload:
             raise ValueError("访问密码只能通过设置页的专用接口修改")
-        updated = update_nested_config(config, payload)
         with TRANSLATION_CACHE_LOCK:
-            save_config(updated)
+            with CONFIG_IO_LOCK:
+                updated = update_nested_config(load_config(), payload)
             prune_translation_cache()
         app.logger.info("config updated ip=%s", request.remote_addr)
         return jsonify({"ok": True, "config": public_config(updated)})
@@ -3274,10 +3326,15 @@ def api_deepseek_balance():
     config = load_config()
     try:
         balance = fetch_deepseek_balance(config)
-        return jsonify({"ok": True, "balance": balance})
+        if config["deepseek"] != load_config()["deepseek"]:
+            return jsonify({"error": "DeepSeek 配置已更新，请重新查询"}), 409
+        remaining = math.ceil(balance["updated_at"] + BALANCE_TTL - time.time())
+        return jsonify({"ok": True, "balance": balance, "refresh_after": max(1, min(remaining, BALANCE_TTL))})
     except Exception as exc:
-        app.logger.warning("deepseek balance failed ip=%s error=%s", request.remote_addr, exc)
-        return jsonify({"error": str(exc)}), 502
+        app.logger.warning("deepseek balance failed ip=%s error_type=%s", request.remote_addr, type(exc).__name__)
+        if not config["deepseek"]["api_key"] or getattr(getattr(exc, "response", None), "status_code", None) in (401, 403):
+            return jsonify({"error": "请检查 DeepSeek API Key 和查询权限"}), 400
+        return jsonify({"error": "DeepSeek 余额查询失败，请稍后再试"}), 502
 
 
 @app.route("/api/translate", methods=["POST"])
@@ -3350,6 +3407,7 @@ reader_api.install(app, backend)
 reader_tts_api.install(app, backend)
 reader_backup.install(app, backend)
 reader_annotations.install(app, backend)
+reader_chat_api.install(app, backend)
 reader_health.install(app, backend)
 pdf_translation.install(app, BASE_DIR / "pdf_data", require_auth, load_config, LANGUAGES)
 

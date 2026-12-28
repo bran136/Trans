@@ -41,6 +41,10 @@ class PdfError(Exception):
     pass
 
 
+class ServiceTokenChange(PdfError):
+    """A credential for the previous PDF service needs an explicit decision."""
+
+
 class UploadBody:
     """Report completed socket writes when HTTP requests the next file chunk."""
     def __init__(self, file, length, report):
@@ -270,11 +274,14 @@ class PdfTasks:
             if type(payload.get(key, config[key])) is not bool:
                 raise PdfError('配置选项无效')
             config[key] = payload.get(key, config[key])
-        endpoint = payload.get('endpoint', '')
+        previous = config['endpoint']
+        endpoint = payload.get('endpoint', previous)
         if not isinstance(endpoint, str):
             raise PdfError('服务地址无效')
         endpoint = endpoint.strip()
         config['endpoint'] = service_url(endpoint) if endpoint else ''
+        if payload.get('previous_endpoint', previous) != previous:
+            raise PdfError('PDF 服务地址已更改，请重新打开配置后再试')
         for key in ('api_key', 'service_token'):
             value = payload.get(key, '')
             if not isinstance(value, str) or len(value) > 4096 or '\n' in value or '\r' in value:
@@ -283,6 +290,8 @@ class PdfTasks:
                 config[key] = ''
             elif value.strip():
                 config[key] = value.strip()
+            elif key == 'service_token' and config[key] and config['endpoint'] != previous:
+                raise ServiceTokenChange('更改 PDF 服务地址时，请提供新服务的访问令牌或确认清除旧令牌')
         model = payload.get('model', config['model'])
         if model not in MODELS:
             raise PdfError('不支持的 DeepSeek 模型')
@@ -932,6 +941,8 @@ def install(app, root, require_auth, load_config, languages):
 
     @bp.errorhandler(PdfError)
     def handle_error(error):
+        if isinstance(error, ServiceTokenChange):
+            return jsonify(error=str(error), code='service_token_change'), 409
         return jsonify(error=str(error)), 400
 
     @bp.errorhandler(requests.RequestException)

@@ -77,11 +77,11 @@
 }
 .reader-body #highlightActions button:is(:hover, :focus-visible) { color: var(--success); }
 #highlightActions:has(#removeHighlights:not([hidden])) > button { display: none; }
-#highlightActions #underlineSelection::before {
+#highlightActions > button + button::before {
   content: ""; position: absolute; align-self: center;
   height: 16px; width: 1px; background: var(--line-strong); left: 0;
 }
-#underlineSelection { position: relative; }
+#highlightActions > button + button { position: relative; }
 #underlineSelection svg { color: var(--success); }
 #removeHighlights { max-width: min(78vw, 340px); max-height: 32dvh; overflow: auto; overscroll-behavior: contain; }
 .reader-body #removeHighlights button { width: 100%; white-space: nowrap; gap: 12px; }

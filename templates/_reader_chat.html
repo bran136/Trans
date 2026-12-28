@@ -1,0 +1,50 @@
+<div class="chat-head">
+  <button type="button" id="chatPicker" aria-controls="chatHistory" aria-expanded="false" title="管理本书对话">
+    <span id="chatTitle">新对话</span>
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+  </button>
+  <button type="button" class="chat-icon" id="chatNew" aria-label="新对话" title="新对话">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+  </button>
+  <button type="button" class="chat-icon" id="closeBookChat" aria-label="收起 AI 对话" title="收起 AI 对话">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
+  </button>
+</div>
+<div id="chatHistory" aria-label="本书对话" hidden></div>
+<template id="chatRow">
+  <div class="chat-row">
+    <button type="button" class="chat-entry"><span></span><small></small></button>
+    <button type="button" class="chat-icon chat-rename" aria-label="修改标题" title="修改标题">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 5 4 4M4 20l5-1L21 7a2 2 0 0 0 0-3l-1-1a2 2 0 0 0-3 0L5 15Z"/></svg>
+    </button>
+    <button type="button" class="chat-icon chat-delete" aria-label="删除对话" title="删除对话">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7"/></svg>
+    </button>
+  </div>
+</template>
+<div id="chatLog" role="region" aria-label="对话内容" tabindex="0"></div>
+<div class="chat-feedback">
+  <span data-feedback-box id="chatStatus" role="status" hidden></span>
+  <button type="button" id="chatRefresh" hidden>重新加载</button>
+</div>
+<div id="chatDock">
+  <div class="chat-meta">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14"/></svg>
+    <span id="chatPosition"></span>
+    <span id="chatProvider"></span>
+  </div>
+  <div class="chat-input">
+    <div id="chatPassage" hidden>
+      <span id="chatQuote"></span>
+      <button type="button" id="chatRemoveQuote" class="chat-icon" aria-label="移除引用" title="移除引用">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
+      </button>
+    </div>
+    <div class="chat-compose">
+      <textarea id="chatQuestion" rows="1" maxlength="4000" placeholder="问问这本书…" aria-label="输入问题" autocomplete="off" disabled></textarea>
+      <button type="button" id="chatSend" class="chat-icon" aria-label="发送问题" title="发送问题" disabled>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20V4m-7 8 7-8 7 8"/><rect x="5" y="5" width="14" height="14" rx="2" fill="currentColor"/></svg>
+      </button>
+    </div>
+  </div>
+</div>

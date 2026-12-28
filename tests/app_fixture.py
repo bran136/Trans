@@ -16,6 +16,7 @@ PROJECT_MODULES = (
     "reader_store", "reader_synthesis", "reader_text", "reader_tts_api", "reader_tts_cache",
     "reader_tts_stats", "reader_tts_store",
     "reader_search", "reader_pdf", "reader_epub", "reader_backup", "reader_health",
+    "reader_chat_api", "reader_chat_context", "reader_chat_provider", "reader_chat_store", "reader_chat_web",
     "reader_records", "reader_annotations", "backup_crypto", "backup_settings", "pdf_translation",
 )
 

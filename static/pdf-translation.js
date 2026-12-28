@@ -31,7 +31,11 @@
       const response = await fetch(url, {...options, signal:controller.signal, headers:{'X-CSRF-Token':csrf, ...(options.body ? {'Content-Type':'application/json'} : {}), ...options.headers}});
       if (response.status === 401) { location.href = '/login'; throw new Error('登录已过期'); }
       const data = await response.json().catch(() => ({error:`服务响应异常（HTTP ${response.status}），请稍后重试`}));
-      if (!response.ok || data.error) throw new Error(data.error || '请求失败');
+      if (!response.ok || data.error) {
+        const error = new Error(data.error || '请求失败');
+        error.code = data.code;
+        throw error;
+      }
       return data;
     } catch (error) {
       if (error.name === 'AbortError') throw new Error('请求超时，请刷新任务列表核对状态');
@@ -40,14 +44,17 @@
     } finally { clearTimeout(timeout); }
   }
   function openDialog(id, heading) {
-    scrollTop = window.scrollY;
-    document.body.style.setProperty('--pdf-scroll-top', `${-scrollTop}px`);
-    document.documentElement.classList.add('pdf-modal-open');
+    if (!document.documentElement.classList.contains('pdf-modal-open')) {
+      scrollTop = window.scrollY;
+      document.body.style.setProperty('--pdf-scroll-top', `${-scrollTop}px`);
+      document.documentElement.classList.add('pdf-modal-open');
+    }
     $(id).showModal();
     $(heading).focus({preventScroll:true});
   }
   for (const id of ['settingsDialog', 'confirmDialog', 'aboutDialog']) {
     $(id).addEventListener('close', () => {
+      if (document.querySelector('dialog[open]')) return;
       document.documentElement.classList.remove('pdf-modal-open');
       document.body.style.removeProperty('--pdf-scroll-top');
       window.scrollTo(0, scrollTop);
@@ -330,6 +337,22 @@
     finally { $('settingsBtn').disabled = false; }
   });
   $('closeSettings').addEventListener('click', () => $('settingsDialog').close());
+  async function savePdfSettings(body) {
+    const previous = config;
+    const save = values => api('/api/pdf/config', {
+      method:'PUT', body:JSON.stringify({...values, previous_endpoint:previous.endpoint}),
+    });
+    try {
+      return await save(body);
+    } catch (error) {
+      if (error.code !== 'service_token_change' || !$('settingsDialog').open || config !== previous) throw error;
+      const warning = body.endpoint.trim()
+        ? 'Trans 将清除旧服务的访问令牌。后续翻译时，新服务会收到原文 PDF 和所选 DeepSeek API Key，请确认新服务可信。'
+        : 'Trans 将清除旧服务的访问令牌。重新配置服务前，PDF 翻译将不可用。';
+      if (!await confirmAction('清除旧服务的访问令牌？', warning)) return null;
+      return save({...body, clear_service_token:true});
+    }
+  }
   $('settingsForm').addEventListener('submit', async (event) => {
     event.preventDefault();
     if ($('saveConfig').disabled) return;
@@ -353,7 +376,8 @@
     $('testService').disabled = true;
     message('正在保存…', false, 'configMessage', 'pending');
     try {
-      const data = await api('/api/pdf/config', {method:'PUT', body:JSON.stringify(body)});
+      const data = await savePdfSettings(body);
+      if (!data) { message('', false, 'configMessage'); return; }
       applyConfig(data.config, true);
       delete $('saveConfig').dataset.retention;
       message('配置已保存', false, 'configMessage');

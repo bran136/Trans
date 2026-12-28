@@ -126,7 +126,7 @@ class ToolBackupTests(unittest.TestCase):
 
     def test_address_changes_cannot_reuse_live_credentials_or_restore_while_pdf_busy(self):
         job = self.archive({'pdf': ['settings', 'credentials']}, self.password)
-        self.pdf.save_config({'endpoint': 'http://127.0.0.2:30215'})
+        self.pdf.save_config({'endpoint': 'http://127.0.0.2:30215', 'clear_service_token': True})
         self.service.compare(job, self.password)
         for items in (['settings'], ['credentials']):
             with self.assertRaisesRegex(ValueError, '服务地址'):
@@ -136,6 +136,24 @@ class ToolBackupTests(unittest.TestCase):
                 self.restore(job, 'pdf', ['settings', 'credentials'], self.password)
         self.restore(job, 'pdf', ['settings', 'credentials'], self.password)
         self.assertEqual(self.pdf.config()['endpoint'], 'http://127.0.0.1:30215')
+        self.assertEqual(self.pdf.config()['service_token'], 'upstream-secret')
+
+    def test_pdf_service_token_cannot_follow_a_changed_address(self):
+        from pdf_translation import PdfError, ServiceTokenChange
+        previous = self.pdf.config()['endpoint']
+        target = 'http://127.0.0.2:30215'
+        self.pdf.save_config({'endpoint': previous + '/'})
+        with self.assertRaises(ServiceTokenChange):
+            self.pdf.save_config({'endpoint': target, 'service_token': ' '})
+        self.assertEqual(self.pdf.config()['endpoint'], previous)
+        self.assertEqual(self.pdf.headers(target), {})
+        self.pdf.save_config({'endpoint': target, 'service_token': 'replacement'})
+        self.assertEqual(self.pdf.headers(target), {'Authorization': 'Bearer replacement'})
+        with self.assertRaisesRegex(PdfError, '地址已更改'):
+            self.pdf.save_config({'endpoint': target, 'previous_endpoint': previous, 'clear_service_token': True})
+        self.pdf.save_config({'endpoint': previous, 'previous_endpoint': target, 'clear_service_token': True})
+        self.assertEqual(self.pdf.headers(previous), {})
+        self.assertEqual(self.pdf.config()['api_key'], 'pdf-independent-secret')
 
     def test_unselected_sections_and_failed_writes_preserve_current_configuration(self):
         job = self.archive({'tts': ['settings', 'credentials']}, self.password)
@@ -199,15 +217,16 @@ class ToolBackupTests(unittest.TestCase):
         self.service.compare(job, self.password)
         def fail_after_environment_update(values):
             os.environ.update(values)
+            (self.b.BASE_DIR / '.env').write_text('partial update')
             raise OSError('simulated full disk')
-        write = self.b.write_private_text_atomic
-        def fail_environment_rollback(path, text):
+        write = self.b.write_private_bytes_atomic
+        def fail_environment_rollback(path, content):
             if path.name == '.env':
                 raise OSError('rollback also failed')
-            return write(path, text)
+            return write(path, content)
         with patch.object(self.b, 'save_dotenv_values', side_effect=fail_after_environment_update), \
-             patch.object(self.b, 'write_private_text_atomic', side_effect=fail_environment_rollback):
-            with self.assertRaises(OSError):
+             patch.object(self.b, 'write_private_bytes_atomic', side_effect=fail_environment_rollback):
+            with self.assertRaisesRegex(OSError, 'rollback also failed'):
                 self.restore(job, 'translation', ['credentials'], self.password)
         self.assertEqual(os.environ['DEEPSEEK_API_KEY'], 'current-secret')
 

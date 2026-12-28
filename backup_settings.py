@@ -7,7 +7,6 @@ import copy
 import hmac
 import json
 import math
-import os
 
 import pdf_translation
 
@@ -167,30 +166,7 @@ class ToolSettings:
                     or current["reader_tts"]["chunk_chars"] != validated["reader_tts"]["chunk_chars"])
                 prune_cache = tool == "translation" and current["deepseek"]["cache_limit"] != validated["deepseek"]["cache_limit"]
                 env = {name: validated[s][k] for s in target for k, name in ENV_FIELDS.get(s, {}).items()}
-                # Roll back I/O failures before releasing config readers. Never
-                # write backup passwords or copies of these files into job metadata.
-                paths = [b.BASE_DIR / ".env", b.CONFIG_FILE]
-                before = {path: path.read_text() if path.exists() else None for path in paths}
-                environment = {name: os.environ.get(name) for name in env}
-                try:
-                    b.save_config(validated)
-                    b.save_dotenv_values(env)
-                except Exception:
-                    try:
-                        for path, text in before.items():
-                            if text is None:
-                                path.unlink(missing_ok=True)
-                            else:
-                                b.write_private_text_atomic(path, text)
-                    finally:
-                        # save_dotenv_values can update os.environ before its
-                        # disk write fails; restore memory even if disk stays full.
-                        for name, value in environment.items():
-                            if value is None:
-                                os.environ.pop(name, None)
-                            else:
-                                os.environ[name] = value
-                    raise
+                b.save_tool_config(validated, env)
         # Derived caches refresh through existing hooks, never by replaying API calls.
         try:
             if tool == "tts" and refresh_audio:

@@ -37,16 +37,28 @@ def summary(book):
                                           "custom": custom}}
 
 
-def passage(b, book, payload):
-    # DOM ranges use UTF-16 offsets. Reconstruct from the same sentences as the reader.
+def passage_position(book, payload):
     position = {key: payload.get(key) for key in records.POSITION}
     if any(type(n) is not int or n < 0 for n in position.values()):
         raise ValueError("划线位置无效")
-    chapter, first, start, last, end = position.values()
+    chapter, first, _, last, _ = position.values()
     if chapter >= len(book["chapters"]) or not first <= last <= first + 2000:
         raise ValueError("选区超出范围")
-    detail = b.chapter_payload(book, chapter, include_book=False)["chapter"]
+    return position
+
+
+def passage(b, book, payload):
+    position = passage_position(book, payload)
+    detail = b.chapter_payload(book, position["chapter"], include_book=False)["chapter"]
     sentences = [s["text"] for p in detail["paragraphs"] for s in p.get("sentences", [])]
+    quote = passage_quote(sentences, position, payload.get("quote"))
+    return {**position, "id": uuid.uuid4().hex, "quote": quote, "title": detail["title"][:240],
+            "content_revision": book.get("content_revision", "")}
+
+
+def passage_quote(sentences, position, expected):
+    # DOM ranges use UTF-16 offsets. Reconstruct from the same sentences as the reader.
+    _, first, start, last, end = (position[key] for key in records.POSITION)
     if last >= len(sentences) or first == last and start >= end:
         raise ValueError("划线位置无效")
     parts = sentences[first:last + 1]
@@ -55,10 +67,9 @@ def passage(b, book, payload):
     parts[-1] = parts[-1].encode("utf-16-le")[:end * 2].decode("utf-16-le")
     parts[0] = parts[0].encode("utf-16-le")[start * 2:].decode("utf-16-le")
     quote = "".join(parts)
-    if not quote.strip() or len(quote) > 2000 or quote != payload.get("quote"):
+    if not quote.strip() or len(quote) > 2000 or quote != expected:
         raise ValueError("请重新选择正文，单条划线最多 2000 字")
-    return {**position, "id": uuid.uuid4().hex, "quote": quote, "title": detail["title"][:240],
-            "content_revision": book.get("content_revision", "")}
+    return quote
 
 
 def install(app, b):

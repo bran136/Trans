@@ -299,15 +299,15 @@ const readerHighlights = (() => {
     // Dragging away from the button may end without a click.
     if (pressing) releaseTimer = setTimeout(release, 350);
   });
-  function apply(adjust) {
+  function apply(usePassage) {
     const passage = pending;
     if (!passage || busy || !active() || passage.chapter !== readerState.currentChapter) return;
     hideActions();
     getSelection().removeAllRanges();
-    if (adjust) editor.open(passage);
-    else save(passage);
+    usePassage(passage);
   }
-  $('adjustSelection').onclick = () => apply(true);
-  $('underlineSelection').onclick = () => apply(false);
+  $('adjustSelection').onclick = () => apply(editor.open);
+  $('underlineSelection').onclick = () => apply(save);
+  $('askSelection').onclick = () => apply(readerPanel.open);
   return { chapter, list, dismiss, offerRemoval, refresh: () => request() };
 })();

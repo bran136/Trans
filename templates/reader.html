@@ -14,6 +14,7 @@
     {% include '_reader_styles.html' %}
     <link rel="stylesheet" href="{{ asset_url('reader-tools.css') }}">
     <link rel="stylesheet" href="{{ asset_url('reader-extras.css') }}">
+    <link rel="stylesheet" href="{{ asset_url('reader-chat.css') }}">
     <link rel="stylesheet" href="{{ asset_url('select-menu.css') }}">
   </head>
   <body class="reader-body" data-draft-scope="{{ draft_scope }}" data-media-artwork-url="{{ asset_url('media-artwork.png') }}">
@@ -60,10 +61,16 @@
               <span id="chapterSelectLabel">选择章节</span>
             </button>
             <button id="nextChapterBtn" type="button" aria-label="下一章"><span>下一章</span></button>
-            <button id="bookNoteBtn" type="button" aria-expanded="false" aria-controls="bookNotePanel" aria-label="随手记" title="随手记">
-              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4H5a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h13a2 2 0 0 0 2-2v-7"/><path d="m15 6 3 3m-9 6 1-4 8-8a2.12 2.12 0 0 1 3 3l-8 8z"/></svg>
-              <span>随手记</span>
-            </button>
+            <div id="readingPanels" role="group" aria-label="阅读工具">
+              <button id="bookNoteBtn" type="button" aria-expanded="false" aria-controls="bookNotePanel" aria-label="随手记" title="随手记">
+                <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4H5a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h13a2 2 0 0 0 2-2v-7"/><path d="m15 6 3 3m-9 6 1-4 8-8a2.12 2.12 0 0 1 3 3l-8 8z"/></svg>
+                <span>随手记</span>
+              </button>
+              <button id="bookChatBtn" type="button" aria-expanded="false" aria-controls="bookChatPanel" aria-label="问 AI" title="问 AI">
+                <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 18l-5 3V6a3 3 0 0 1 3-3h12a3 3 0 0 1 3 3v9a3 3 0 0 1-3 3H8Z"/><path d="M8 9h8m-8 4h5"/></svg>
+                <span>问 AI</span>
+              </button>
+            </div>
             <div id="readerProgressNotice" hidden><span id="readerProgressMessage" data-feedback-box role="status" hidden></span><button id="resumeLatestProgressBtn" type="button">跳转最新进度</button></div>
           </div>
           <div id="listenToolbar" class="listen-toolbar" hidden>
@@ -90,8 +97,8 @@
             <span id="pageNumber" aria-live="polite"></span>
             <button id="nextPage" type="button" aria-label="下一页">›</button>
           </nav>
-          <aside id="bookNotePanel" aria-label="随手记" hidden>
-            <div id="noteResize" role="separator" tabindex="0" aria-label="调整随手记大小" aria-controls="bookNotePanel" title="拖动调整大小，双击恢复默认"></div>
+          <aside id="bookNotePanel" class="reader-panel" aria-label="随手记" hidden>
+            <div id="noteResize" class="reader-panel-resize" role="separator" tabindex="0" aria-label="调整随手记大小" aria-controls="bookNotePanel" title="拖动调整大小，双击恢复默认"></div>
             <div class="book-note-head">
               <strong>随手记</strong>
               <span id="bookNoteStatus" role="status" aria-live="polite"></span>
@@ -109,6 +116,10 @@
             </div>
             <span id="bookNoteLimit" role="alert" hidden>这次输入超过 2 万字，未写入，请缩短后重试。</span>
             <textarea id="bookNoteText" data-editor="{{ asset_url('vendor/codemirror/editor.min.mjs') }}" maxlength="20000" placeholder="记下读到这里的想法…支持 Markdown" aria-label="本书随手记"></textarea>
+          </aside>
+          <aside id="bookChatPanel" class="reader-panel" aria-label="本书 AI 对话" hidden>
+            <div id="chatResize" class="reader-panel-resize" role="separator" tabindex="0" aria-label="调整 AI 对话大小" aria-controls="bookChatPanel" title="拖动调整大小，双击恢复默认"></div>
+            {% include '_reader_chat.html' %}
           </aside>
         </section>
       </main>
@@ -188,7 +199,7 @@
       </section>
     </div>
 
-    <div id="highlightActions" role="group" aria-label="正文划线" hidden>
+    <div id="highlightActions" role="group" aria-label="正文选区操作" hidden>
       <button id="adjustSelection" type="button">微调</button>
       <button id="underlineSelection" type="button">
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -196,6 +207,7 @@
           <path d="M3 21h18" stroke-width="2.5"/>
         </svg>划线
       </button>
+      <button id="askSelection" type="button">问 AI</button>
       <div id="removeHighlights" hidden></div>
     </div>
     <dialog id="highlightRangeDialog" class="reader-dialog" aria-labelledby="highlightRangeTitle">
@@ -236,7 +248,7 @@
       <div class="dialog-panel" tabindex="-1" autofocus>
         <div class="dialog-head"><h2 id="healthTitle">数据完整性</h2><button type="button" id="healthClose">关闭</button></div>
         <strong id="healthBook"></strong>
-        <div class="statistics-cache-note">详细检查还会核对每章的句数索引、EPUB 章节缓存和服务器固定音频引用。仅修复可重建的数据。</div>
+        <div class="statistics-cache-note">详细检查还会核对 AI 对话、每章的句数索引、EPUB 章节缓存和服务器固定音频引用。仅修复可重建的数据。</div>
         <div id="healthDetails"></div>
         <div id="healthMessage" data-feedback-box role="status" hidden></div>
         <div class="dialog-actions"><button type="button" id="healthRefresh">重新检查</button><button type="button" id="healthRepair" hidden>修复可重建数据</button></div>
@@ -539,5 +551,7 @@
     <script src="{{ asset_url('reader-pictures.js') }}"></script>
     <script src="{{ asset_url('reader-health.js') }}"></script>
     <script src="{{ asset_url('reader-tools.js') }}"></script>
+    <script src="{{ asset_url('reader-chat.js') }}"></script>
+    <script src="{{ asset_url('reader-panel.js') }}"></script>
   </body>
 </html>

@@ -19,6 +19,7 @@ import zipfile
 
 import backup_crypto
 import backup_settings
+import reader_chat_store as chats
 import reader_records as records
 import reader_search
 
@@ -30,7 +31,7 @@ MAX_ENTRIES = 100000
 RESERVE_BYTES = 512 * 1024 * 1024
 RETENTION = 24 * 3600
 ID = re.compile(r"[a-f0-9]{32}\Z")
-ITEMS = ("source", "reading", "txt_backup", "audio")
+ITEMS = ("source", "reading", "chats", "txt_backup", "audio")
 PERSONAL_FILES = ("bookmarks.json", "note.json", "highlights.json")
 READING_FILES = ("book.json", "progress.json", *PERSONAL_FILES)
 KEY = re.compile(r"[a-f0-9]{64}\Z")
@@ -205,6 +206,7 @@ class ReadingBackups:
         for book in self.b.load_book_index_or_rebuild():
             directory = self.b.book_dir(book["id"])
             books.append({**{k: book.get(k) for k in ("id", "title", "author", "format")},
+                          "has_chats": (directory / chats.CHAT_FILE).is_file(),
                           "has_txt_backup": (directory / ".source-before-edit").is_file()})
         return books
 
@@ -230,6 +232,8 @@ class ReadingBackups:
                     names.append(book["cover_name"])
             if "reading" in items:
                 names.extend(READING_FILES)
+            if "chats" in items:
+                names.append(chats.CHAT_FILE)
             if "txt_backup" in items:
                 names.append(".source-before-edit")
             for name in names:
@@ -324,9 +328,9 @@ class ReadingBackups:
         directory = self.b.book_dir(identity)
         if not (directory / "book.json").exists():
             return ""
-        # Include progress, bookmarks and notes: an open reader changing either invalidates a preview.
+        # A directory swap must not overwrite personal data changed since the preview.
         values = []
-        for name in (*READING_FILES, ".source-before-edit"):
+        for name in (*READING_FILES, chats.CHAT_FILE, ".source-before-edit"):
             try:
                 s = (directory / name).stat()
                 values.append((name, s.st_ino, s.st_size, s.st_mtime_ns))
@@ -368,6 +372,12 @@ class ReadingBackups:
             if "reading" in items:
                 b.write_json_atomic(destination / "book.json", book)
                 names.update(PERSONAL_FILES)
+            chat_info = {}
+            if "chats" in items:
+                if not (source / chats.CHAT_FILE).is_file():
+                    raise ValueError("本书没有 AI 对话，请刷新备份列表")
+                chat_info = chats.snapshot_info(source / chats.CHAT_FILE, book)
+                names.add(chats.CHAT_FILE)
             if "txt_backup" in items:
                 names.add(".source-before-edit")
             for name in names:
@@ -397,7 +407,7 @@ class ReadingBackups:
                         refs.append(dict(row))
                         audio_names.add(name)
                 b.write_json_atomic(destination / "audio-refs.json", refs)
-        return {**descriptor, "items": items, "has_library": "reading" in items and "library" in book,
+        return {**descriptor, **chat_info, "items": items, "has_library": "reading" in items and "library" in book,
                 "progress": book.get("progress", {}) if "reading" in items else None,
                 "files": [str(p.relative_to(stage)) for p in sorted(destination.iterdir())],
                 "audio": sorted(audio_names), "pinned_sentences": len(refs)}
@@ -555,6 +565,19 @@ class ReadingBackups:
                     if archive.getinfo(prefix + "note.json").file_size > 128 * 1024:
                         raise ValueError("备份中的随手记过大")
                     records.validate_book_note(read_json(archive, prefix + "note.json"))
+            if "chats" in book["items"]:
+                allowed.add(chats.CHAT_FILE)
+                required.add(chats.CHAT_FILE)
+                name = prefix + chats.CHAT_FILE
+                revision = book.get("chat_revision")
+                if (not isinstance(revision, str) or len(revision) > 2000
+                        or "reading" in book["items"] and revision != reading.get("content_revision", "")
+                        or name not in files or files[name]["size"] > chats.MAX_BYTES):
+                    raise ValueError("备份中的 AI 对话信息无效")
+                data = chats.decode(archive.read(name), identity)
+                book["chat_count"] = chats.archive_count(data, revision, book["chapters"])
+            else:
+                book.pop("chat_count", None)
             if "txt_backup" in book["items"]:
                 allowed.add(".source-before-edit")
             if "audio" in book["items"]:
@@ -688,7 +711,7 @@ class ReadingBackups:
                     incoming = read_json(archive, f"books/{identity}/audio-refs.json")
                     issue = ("原书或目录结构不同" if not compatible else
                              self.merge_issue(self.current_refs(identity), incoming))
-                rows.append({**{k: book.get(k) for k in ("id", "title", "author", "format", "chapters", "progress", "pinned_sentences", "items")},
+                rows.append({**{k: book.get(k) for k in ("id", "title", "author", "format", "chapters", "progress", "pinned_sentences", "chat_count", "items")},
                              "token": token, "current": self.b.book_summary(current) if current else None,
                              "compatible": compatible, "merge_issue": issue, "same_title": same_titles})
         job["books"] = rows
@@ -805,6 +828,7 @@ class ReadingBackups:
             return (local == "descriptor.json" or
                     "source" in items and local in {entry["stored_name"], entry.get("cover_name")} or
                     "reading" in items and local in READING_FILES or
+                    "chats" in items and local == chats.CHAT_FILE or
                     "txt_backup" in items and local == ".source-before-edit" or
                     "audio" in items and local == "audio-refs.json")
         names = [name for name in entry["files"] if wanted(name)]
@@ -832,16 +856,30 @@ class ReadingBackups:
             incoming = stage / "books" / identity
             incoming.mkdir(parents=True, exist_ok=True)
             target = b.book_dir(identity)
+            if items == ["chats"]:
+                # No book, progress, search index or audio changes for a chat-only restore.
+                revision = entry["chat_revision"] if compatible else None
+                chats.prepare_restore(incoming / chats.CHAT_FILE, current, revision, selected=True)
+                with b.READER_IO_LOCK:
+                    if self.fingerprint(identity) != token:
+                        raise ValueError("书籍已变化，请刷新对比后确认")
+                    os.replace(incoming / chats.CHAT_FILE, target / chats.CHAT_FILE)
+                    chats.invalidate_pending(identity)
+                self.finish_restore(job, f"已恢复：{entry['title']}", archive)
+                self.persist(job)
+                return
             # Preserve unselected durable data; derived indexes are rebuilt after a content restore.
             keep = []
             if current:
-                keep = [current["stored_name"], current.get("cover_name"), ".source-before-edit", *PERSONAL_FILES]
+                keep = [current["stored_name"], current.get("cover_name"), ".source-before-edit",
+                        *PERSONAL_FILES, chats.CHAT_FILE]
             with b.READER_IO_LOCK:
                 if self.fingerprint(identity) != token:
                     raise ValueError("书籍已变化，请刷新对比后确认")
                 for name in filter(None, keep):
                     selected = ("source" in items and name in {current["stored_name"], current.get("cover_name")}
                                 or "reading" in items and name == "bookmarks.json"
+                                or "chats" in items and name == chats.CHAT_FILE
                                 or "txt_backup" in items and name == ".source-before-edit")
                     path = target / name
                     if not selected and path.is_file() and not (incoming / name).exists():
@@ -893,6 +931,16 @@ class ReadingBackups:
                 selected = {name.removeprefix(prefix) for name in names if name.startswith(prefix)}
                 local_revision = current.get("content_revision", "") if compatible else None
                 self.prepare_personal_files(incoming, selected, book, old_revision, local_revision)
+            chat_path = incoming / chats.CHAT_FILE
+            if "chats" in items:
+                matches = compatible or "reading" in items or "source" in items and layout_key(book) == entry["layout_key"]
+                chats.prepare_restore(chat_path, book, entry["chat_revision"] if matches else None, selected=True)
+            elif changed and compatible and chat_path.exists():
+                try:
+                    chats.prepare_restore(chat_path, book, current.get("content_revision", ""), selected=False)
+                except ValueError:
+                    # Keep the unselected local file intact, even if damaged or from a newer client.
+                    b.app.logger.warning("preserved unreadable local AI conversations book=%s", identity)
             refs_path = incoming / "audio-refs.json"
             refs = json.loads(refs_path.read_text()) if refs_path.exists() else []
             self.validate_refs(refs, entry, stage, len(book["chapters"]))
@@ -965,6 +1013,7 @@ class ReadingBackups:
                         finally:
                             connection.close()
                     (directory / "pending.json").unlink(missing_ok=True)
+                    chats.invalidate_pending(identity)
                     b.forget_book_record(identity)
                     try:
                         b.upsert_book_index(book)
@@ -1012,9 +1061,10 @@ class ReadingBackups:
         def describe(book):
             return {**book, "has_library": book["id"] in libraries,
                     "has_note": f"books/{book['id']}/note.json" in files,
+                    "has_chats": f"books/{book['id']}/chats.json" in files,
                     "has_highlights": f"books/{book['id']}/highlights.json" in files}
 
-        result["contents"] = [describe({k: book.get(k) for k in ("id", "title", "format", "items", "pinned_sentences")})
+        result["contents"] = [describe({k: book.get(k) for k in ("id", "title", "format", "items", "pinned_sentences", "chat_count")})
                               for book in manifest.get("books", [])]
         if "books" in result:
             result["books"] = [describe(book) for book in result["books"]]

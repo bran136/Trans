@@ -403,6 +403,7 @@ async function confirmDeleteBook() {
   try {
     await api(`/api/books/${book.id}`, { method: "DELETE" });
     readerNotes.discard(book.id);
+    readerChat.discard(book.id);
     const deletedCurrentBook = readerState.currentBookId === book.id;
     readerState.books = readerState.books.filter((item) => item.id !== book.id);
     renderBooks();

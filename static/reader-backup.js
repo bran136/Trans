@@ -3,8 +3,9 @@
   'use strict';
   const $ = id => document.getElementById(id), root = '/api/reader/backups';
   const csrf = document.querySelector('meta[name="csrf-token"]').content;
-  const labels = { source: '原始书籍', reading: '目录、进度、书架设置、书签、划线与随手记', txt_backup: 'TXT 原文备份', audio: '服务器固定音频' };
-  const archiveLabel = (book, key) => key === 'reading'
+  const labels = { source: '原始书籍', reading: '目录、进度、书架设置、书签、划线与随手记', chats: 'AI 对话', txt_backup: 'TXT 原文备份', audio: '服务器固定音频' };
+  const archiveLabel = (book, key) => key === 'chats' && book.chat_count
+    ? `AI 对话（${book.chat_count} 个）` : key === 'reading'
     ? ['目录、进度、书签', book.has_library && '书架设置及自定义封面', book.has_highlights && '划线', book.has_note && '随手记'].filter(Boolean).join('、') : labels[key];
   const toolNames = { translation: '在线翻译', pdf: 'PDF 翻译', tts: '听书' }, toolLabels = { settings: '工具配置', credentials: '服务凭据' };
   let busy = false, preview = null, estimateTimer = 0, estimateGeneration = 0;
@@ -151,7 +152,7 @@
       const row = node('article', null, 'backup-book'); row.dataset.id = book.id;
       const options = node('div', null, 'backup-options');
       for (const [key, title] of Object.entries(labels)) {
-        const disabled = key === 'txt_backup' && !book.has_txt_backup;
+        const disabled = (key === 'txt_backup' && !book.has_txt_backup) || (key === 'chats' && !book.has_chats);
         options.append(checkbox(key, title, !disabled && !!saved.get(book.id)?.includes(key), disabled));
       }
       options.addEventListener('change', estimate);
@@ -308,6 +309,7 @@
       const preserved = [!book.has_note && '随手记', !book.has_highlights && '划线', !book.has_library && '书架设置及自定义封面'].filter(Boolean);
       if (preserved.length) impact += '\n\n备份未包含以下项目，将保留本地数据。' + preserved.join('、');
     }
+    if (book.current && items.includes('chats')) impact += '\n\n将替换本书的全部 AI 对话。';
     if (!(await confirm('确认恢复所选项目', `${book.title}\n${details}${impact}`))) return;
     await operation(async () => { status('正在恢复所选项目…', 'pending');
       if (await backupPost(preview.id, { action: 'restore', book_id: book.id, token: book.token, replace: !!book.current, items, audio_mode: audio_mode || 'merge' }))

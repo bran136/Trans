@@ -1,0 +1,102 @@
+/* The reader panel owns sizing. Only the thread or its history can scroll. */
+#bookChatPanel :is(.chat-head, .chat-row, .chat-meta, .chat-feedback, #chatPassage, .chat-compose, .chat-actions) {
+  display: flex; align-items: center; gap: 5px;
+}
+#bookChatPanel button {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  min-width: 0; min-height: 32px; padding: 4px 7px; border: 0; border-radius: 9px;
+  font-size: 13px; color: var(--ink); background: transparent;
+}
+#bookChatPanel button:disabled { opacity: .48; cursor: default; }
+#bookChatPanel .chat-icon { flex: none; width: 32px; height: 32px; padding: 0; }
+#bookChatPanel svg {
+  width: 17px; height: 17px; flex: none; fill: none; stroke: currentColor;
+  stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round;
+}
+#bookChatPanel :is(#chatTitle, #chatQuote, .chat-entry span) {
+  display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.chat-head { flex: none; padding-bottom: 5px; border-bottom: 1px solid var(--line); }
+#bookChatPanel #chatPicker { margin-right: auto; padding-left: 1px; font-size: 15px; font-weight: 600; }
+#chatPicker[aria-expanded="true"] svg { transform: rotate(180deg); }
+#chatHistory, #chatLog {
+  flex: 1; min-height: 0; overflow: auto; overflow-wrap: anywhere;
+  overscroll-behavior: contain; scrollbar-width: thin; font-size: 14px; line-height: 1.75;
+}
+#chatHistory .chat-row { padding: 7px 0; border-bottom: 1px solid var(--line); }
+#chatHistory .chat-entry { flex: 1; flex-direction: column; align-items: start; gap: 2px; text-align: left; }
+#chatHistory .chat-entry[aria-current="true"] { color: var(--accent-strong); background: var(--selected); }
+#chatHistory small { font-size: 12px; color: var(--muted); }
+#chatHistory .chat-delete { color: var(--danger); }
+#chatHistory input {
+  flex: 1; min-width: 0; padding: 6px; border: 1px solid var(--line-strong); border-radius: 8px;
+  background: var(--control); color: var(--ink); font-size: 16px;
+}
+#chatLog { padding: 13px 1px 5px; overflow-anchor: none; user-select: text; -webkit-user-select: text; }
+#bookChatPanel .chat-empty {
+  display: grid; place-content: center; min-height: 85%; padding: 8px 6%; text-align: center;
+  font-size: 13px; color: var(--muted); white-space: pre-line;
+}
+#chatLog .chat-question {
+  width: fit-content; max-width: 95%; margin: 0 0 12px auto; padding: 8px 12px;
+  white-space: pre-wrap; color: var(--ink); background: var(--selected); border-radius: 13px 13px 3px 13px;
+}
+#chatLog blockquote {
+  margin: 5px 0; padding-left: 9px; border-left: 2px solid var(--line-strong); color: var(--muted);
+}
+#chatLog :is(.chat-question, details) blockquote {
+  font: 14px/1.75 var(--reader-font-family, sans-serif); white-space: pre-wrap;
+}
+#chatLog .chat-question blockquote { margin-top: 0; font-size: 13px; border-left-color: var(--accent); }
+#chatLog .chat-answer { white-space: pre-wrap; }
+#chatLog .chat-answer > div + div { margin-top: 3px; }
+#chatLog .chat-answer :is(h1, h2, h3) { margin: 10px 0 4px; font-size: 1.1em; }
+#chatLog .chat-answer > :first-child { margin-top: 0; }
+#chatLog code, #chatLog pre { background: var(--subtle); border-radius: 5px; padding: 2px 4px; }
+#chatLog pre { white-space: pre-wrap; padding: 8px; }
+#chatLog a, #chatLog summary { color: var(--accent-strong); }
+#chatLog .chat-actions { color: var(--muted); font-size: 12px; margin: 3px 0 9px; }
+#chatLog .chat-actions button { margin-left: auto; color: inherit; font-size: inherit; }
+#chatLog summary { width: fit-content; font-size: 13px; cursor: pointer; padding: 5px 0; }
+#chatLog details button { color: var(--accent-strong); padding-left: 0; min-height: 28px; text-align: left; }
+#chatLog details button:disabled { color: var(--muted); opacity: 1; }
+#chatLog .chat-web-sources a {
+  display: block; padding: 6px 10px; border-left: 2px solid var(--line-strong);
+  font-size: 13px; line-height: 1.5; text-decoration: none;
+}
+#chatLog .chat-web-sources a + a { margin-top: 5px; }
+#chatLog .chat-web-sources a:is(:hover, :focus-visible) { background: var(--subtle); text-decoration: underline; }
+#chatLog .chat-web-sources small, #chatLog .chat-web-status {
+  display: block; font-size: 12px; color: var(--muted);
+}
+#chatLog .chat-web-sources small:only-child { color: inherit; }
+#bookChatPanel .chat-feedback { font-size: 12px; }
+#chatRefresh { flex: none; margin-left: auto; }
+#chatDock { flex: none; }
+#chatDock .chat-meta {
+  gap: 3px; font-size: 12px; color: var(--muted); min-height: 34px;
+}
+#chatDock .chat-meta svg { width: 14px; height: 14px; }
+#chatPosition { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#chatProvider { flex: none; margin-left: auto; }
+#chatDock .chat-input { padding: 6px 7px 6px 11px; border: 1px solid var(--line-strong); border-radius: 14px; background: var(--control); }
+#chatDock .chat-input:focus-within { border-color: var(--accent); }
+#chatDock #chatPassage { justify-content: space-between; margin-bottom: 4px; font-size: 12px; color: var(--muted); border-bottom: 1px solid var(--line); }
+#chatDock .chat-compose { align-items: end; }
+#chatQuestion {
+  display: block; flex: 1; min-width: 0; min-height: 32px; max-height: clamp(54px, 12dvh, 108px); padding: 4px 0;
+  border: 0; outline: none; resize: none; font-size: 16px; line-height: 24px; color: var(--ink); background: transparent;
+}
+#chatQuestion::placeholder { color: var(--muted); }
+#chatDock #chatSend { color: var(--panel); background: var(--accent); border-radius: 50%; }
+#chatSend:not(.is-streaming) rect, #chatSend.is-streaming path { display: none; }
+@media (hover: hover) {
+  #bookChatPanel button:hover:not(:disabled) { background: var(--subtle); }
+  #chatDock #chatSend:hover:not(:disabled) { background: var(--accent-strong); }
+}
+@media (max-height: 530px) {
+  #chatDock .chat-meta { min-height: 26px; }
+  #chatDock #chatPassage { margin-bottom: 0; }
+  #chatQuestion { max-height: 36px; }
+  #bookChatPanel .chat-feedback { max-height: 46px; overflow-y: auto; }
+}
