@@ -5,7 +5,7 @@
 .library-options label { display: flex; align-items: center; gap: 4px; }
 .library-options input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--accent); }
 #coverPreview { width: 44px; height: 60px; border-radius: 4px; object-fit: contain; }
-.reader-body :is(.shelf-filters select, .library-options select, .library-options button, .book-health, #sleepChapterBtn, #healthDialog button) {
+.reader-body :is(.shelf-filters select, .library-options select, .library-options button, .book-health, .statistics-health button, #sleepChapterBtn, #healthDialog button) {
   border: 1px solid var(--line);
   border-radius: 9px;
   padding: 7px 10px;
@@ -50,7 +50,31 @@
   .reader-body .shelf-filters select { padding-left: 6px; padding-right: 19px; font-size: 12px; background-position: right 5px center; }
   .reader-body #libraryTags { font-size: var(--mobile-input-size, 16px); }
 }
-.reader-body .book-health { text-align: left; background: transparent; color: var(--muted); font-size: 12px; }
+.statistics-tools {
+  display: grid; align-items: center; gap: 8px;
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+#statisticsSearchForm { display: grid; grid-template-columns: minmax(0, 1fr) clamp(88px, 33%, 180px) auto; }
+#statisticsSearchForm .library-search { margin: 0; height: 36px; min-height: 36px; padding-block: 5px; }
+html.iphone-safari #statisticsSearch { font-size: var(--mobile-input-size, 16px); }
+#statisticsTag { width: 100%; height: 36px; }
+#statisticsSummary { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.statistics-health { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.reader-body .statistics-health button { padding-inline: 8px; font-size: 12px; }
+@media (max-width: 559px) {
+  .statistics-tools { grid-template-columns: minmax(0, 1fr); }
+  .statistics-health button { flex: 1; }
+}
+.reader-body #healthFilter[aria-pressed="true"] { color: var(--accent-strong); background: var(--selected); border-color: var(--accent); }
+.reader-body #statisticsList .book-health { text-align: left; font-size: 12px; overflow-wrap: anywhere; }
+.reader-body #statisticsList .book-health.needs-review { color: var(--accent-strong); }
+.book-health time { float: right; margin-left: 6px; font-size: 11px; font-weight: 400; color: var(--muted); }
+.book-health span { display: block; margin-top: 4px; color: var(--ink); line-height: 1.5; font-weight: 400; }
+.statistics-list.only-issues .statistics-book > :is(.statistics-progress, .statistics-book-meta, .statistics-audio) { display: none; }
+@media (max-height: 420px) {
+  .statistics-dialog .dialog-panel { gap: 6px; padding-block: 8px; }
+  .statistics-dialog .statistics-help { display: none; }
+}
 .reader-body .needs-review { color: var(--accent-strong); font-weight: 600; }
 #healthDialog > .dialog-panel { display: flex; flex-direction: column; overflow: hidden; }
 #healthDialog .dialog-panel > :not(#healthDetails) { flex-shrink: 0; }

@@ -2,21 +2,22 @@
 const readerLibrary = (() => {
   const labels = { unread: '未读', reading: '在读', finished: '已读' };
   const tags = $('shelfTag'), status = $('shelfStatus'), sort = $('shelfSort');
-  let session, tagKey;
+  let session;
   function state(book) {
     const choice = book.library?.status;
     if (choice && choice !== 'auto') return choice;
     return book.progress?.chapter || book.progress?.sentence || book.progress?.percent || book.progress_version ? 'reading' : 'unread';
   }
-  function filter(books) {
+  function syncTags(select) {
     const all = [...new Set(readerState.books.flatMap(book => book.library?.tags || []))].sort((a, b) => a.localeCompare(b));
-    const key = JSON.stringify(all);
-    if (tagKey !== key) {
-      const previous = tags.value;
-      tags.replaceChildren(new Option('全部分类', ''), ...all.map(tag => new Option(tag, tag)));
-      if (all.includes(previous)) tags.value = previous;
-      tagKey = key;
-    }
+    // Replacing options on every statistics refresh would close the open picker.
+    if (select.options.length === all.length + 1 && all.every((tag, i) => select.options[i + 1].value === tag)) return;
+    const previous = select.value;
+    select.replaceChildren(new Option('全部分类', ''), ...all.map(tag => new Option(tag, tag)));
+    select.value = all.includes(previous) ? previous : '';
+  }
+  function filter(books) {
+    syncTags(tags);
     return books.filter(book =>
       (!tags.value || book.library?.tags?.includes(tags.value)) &&
       (!status.value || (status.value === 'favorite' ? book.library?.favorite : state(book) === status.value))
@@ -25,29 +26,41 @@ const readerLibrary = (() => {
   }
   for (const field of [tags, status, sort]) field.addEventListener('change', () => renderBookList($('bookList')));
 
-  function decorate(button, book) {
+  function caption(book) {
     const library = book.library || {};
+    return [library.pinned && '置顶', library.favorite && '★', labels[state(book)], ...(library.tags || [])].filter(Boolean).join(' · ');
+  }
+
+  function updateCover(button, book) {
+    const previous = button.querySelector('.shelf-cover');
+    // An original cover can have the same URL after restoring a different edition.
+    const revision = book.content_revision || '';
+    if (book.cover_url && previous?.getAttribute('src') === book.cover_url && previous.dataset.revision === revision) return;
+    const shortTitle = () => Array.from(button.querySelector('strong').textContent).slice(0, 14).join('');
+    if (!book.cover_url && previous?.tagName === 'SPAN') {
+      const title = shortTitle();
+      if (previous.textContent !== title) previous.textContent = title;
+      return;
+    }
     function fallback() {
       const face = document.createElement('span');
       face.className = 'shelf-cover';
       face.setAttribute('aria-hidden', 'true');
       face.style.setProperty('--cover-hue', String(parseInt(book.id.slice(0, 4), 16) % 360));
-      face.textContent = Array.from(book.title).slice(0, 14).join('');
+      face.textContent = shortTitle();
       return face;
     }
     const cover = book.cover_url ? new Image() : fallback();
     if (book.cover_url) {
       cover.className = 'shelf-cover';
+      cover.dataset.revision = revision;
       cover.loading = 'lazy';
       cover.alt = '';
       cover.onerror = () => cover.replaceWith(fallback());
       cover.src = book.cover_url;
     }
-    const caption = document.createElement('small');
-    caption.textContent = [library.pinned && '置顶', library.favorite && '★', labels[state(book)], ...(library.tags || [])].filter(Boolean).join(' · ');
-    button.title = [book.title, caption.textContent].join(' · ');
-    button.prepend(cover);
-    button.append(caption);
+    if (previous) previous.replaceWith(cover);
+    else button.prepend(cover);
   }
 
   function edit(book) {
@@ -122,5 +135,5 @@ const readerLibrary = (() => {
     if (author !== (book.author || '')) data.author = author;
     return data;
   }
-  return { edit, filter, decorate, payload, saving, session: () => session };
+  return { edit, filter, syncTags, caption, updateCover, payload, saving, session: () => session };
 })();

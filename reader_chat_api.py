@@ -60,7 +60,7 @@ class _LoginExpired(Exception):
     pass
 
 
-def _answer(b, provider, context, ticket, question, history, stop, login):
+def _answer(b, provider, context, ticket, question, history, stop, login, asked_at):
     next_check = time.monotonic() + 5
 
     def check_login():
@@ -103,7 +103,7 @@ def _answer(b, provider, context, ticket, question, history, stop, login):
     turn = {"question": question, "quote": context.quote, "answer": answer, "provider": provider.name,
             "scope": "all", "chapter": context.chapter, "sentence": context.sentence,
             "content_revision": ticket.content_revision, "sources": context.sources,
-            "created_at": time.time(), "stopped": stop.is_set()}
+            "asked_at": asked_at, "created_at": time.time(), "stopped": stop.is_set()}
     if web.status:
         turn["web"] = web.summary()
     check_login()
@@ -174,6 +174,7 @@ def install(app, b):
     @app.post(root + "/send")
     @authenticated
     def api_book_chat_send(book_id):
+        asked_at = time.time()
         data = b.request_json_object()
         key = _client_request(book_id, data, b)
         # The stream outlives Flask's request. Retain only the signed login
@@ -203,7 +204,7 @@ def install(app, b):
 
         def stream():
             try:
-                yield from _answer(b, provider, context, ticket, question, history, stop, login)
+                yield from _answer(b, provider, context, ticket, question, history, stop, login, asked_at)
             except _LoginExpired:
                 yield _line(type="error", error="登录已失效，请刷新页面后重新登录", status=401)
             except (ai.ChatError, store.ChatConflict) as exc:

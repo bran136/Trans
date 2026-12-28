@@ -125,6 +125,17 @@ class ReaderDataTests(unittest.TestCase):
             self.assertEqual(entry["pack_key"], online["pack_key"])
             self.assertEqual(entry["segments"], online["segments"])
 
+            # Exercise the response hooks too. Byte offsets in both sources
+            # refer to the original M4A, even when the client accepts gzip.
+            b.app.testing = True
+            client = b.app.test_client()
+            for url in (online["url"], entry["url"]):
+                with client.get(url, headers={"Accept-Encoding": "gzip", "Range": "bytes=2-6"}) as chunk:
+                    self.assertEqual((chunk.status_code, chunk.data), (206, b"cached-audio"[2:7]))
+                    self.assertEqual(chunk.headers["Content-Range"], "bytes 2-6/12")
+                    self.assertNotIn("Content-Encoding", chunk.headers)
+                    self.assertTrue(chunk.cache_control.private and chunk.cache_control.no_store)
+
             # A second book can stream the same sentence without pinning it.
             # Delete the first book between publishing the second URL and fetching it.
             peer = "2" * 32

@@ -9,7 +9,19 @@ from pathlib import Path
 import re
 
 MAX_HIGHLIGHT_BYTES = 8 * 1024 * 1024
+MAX_AUDIO_REFS = 500000
+MAX_AUDIO_SENTENCE_CHARS = 10000
 POSITION = ("chapter", "sentence", "start", "last", "end")
+
+
+def valid_audio_ref(row, chapter_count, formats):
+    """Shared by archive restore and read-only checks of completed audio references."""
+    return (all(re.fullmatch(r"[a-f0-9]{64}", str(row[key])) for key in ("cache_key", "chapter_hash", "profile_key"))
+            and type(row["chapter_index"]) is int and 0 <= row["chapter_index"] < chapter_count
+            and type(row["sentence_index"]) is int and row["sentence_index"] >= 0
+            and isinstance(row["sentence_text"], str) and len(row["sentence_text"]) <= MAX_AUDIO_SENTENCE_CHARS
+            and row["audio_format"] in formats
+            and type(row["created_at"]) in (int, float) and math.isfinite(row["created_at"]))
 
 
 def validate_library(data, *, verify_image=True):

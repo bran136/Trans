@@ -103,6 +103,7 @@ const readerToc = (() => {
       showTocEditMessage("标题不能为空", "error");
       return;
     }
+    if (trimmed === chapter.title) return;
     try {
       showTocEditMessage("正在保存章节标题…", "pending");
       await api(`/api/books/${readerState.tocEditBookId}/chapters/${chapter.index}/title`, {
@@ -208,11 +209,14 @@ const readerToc = (() => {
       });
       applyTocEditorData(data);
       $("tocLineDialog").close();
-      showTocEditMessage("标题已添加，正在清理本机离线缓存…");
-      await discardLocalOfflineBook(bookId);
+      if (data.split !== false) {
+        showTocEditMessage("标题已添加，正在清理本机离线缓存…");
+        await discardLocalOfflineBook(bookId);
+      }
       if (readerState.currentBookId === bookId) {
         showTocEditMessage("正在刷新当前阅读内容…");
-        await openBook(bookId, chapter.index, 0);
+        if (data.split === false) await openBook(bookId, readerState.currentChapter, readerState.currentSentence);
+        else await openBook(bookId, chapter.index, 0);
       }
       showTocEditMessage("标题已添加", "success");
     } catch (error) {

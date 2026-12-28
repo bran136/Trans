@@ -1,7 +1,6 @@
 import codecs
 import copy
 import fcntl
-import gzip
 import hashlib
 import hmac
 import ipaddress
@@ -33,7 +32,7 @@ from urllib.parse import urlparse
 import pyotp
 import requests
 from flask import (
-    Flask, has_request_context, jsonify, redirect, render_template, request, session, url_for,
+    has_request_context, jsonify, redirect, render_template, request, session, url_for,
 )
 from webauthn import base64url_to_bytes
 from webauthn.helpers import bytes_to_base64url
@@ -52,6 +51,7 @@ import reader_pdf
 import reader_records
 import reader_search
 import reader_tts_api
+from web_assets import TransApp, compress_json, content_fingerprint
 from app_files import (
     BASE_DIR, CONFIG_DIR, CONFIG_FILE, LOG_DIR, MIMO_BALANCE_STATE_FILE, READER_BOOK_DIR, READER_DIR,
     READER_INDEX_FILE, SECRET_KEY_FILE, SECURITY_FILE, SERVICE_CONFIG_EXAMPLE_FILE, SERVICE_CONFIG_FILE,
@@ -112,30 +112,12 @@ def load_app_version():
     return version
 
 
-def content_fingerprint(paths, length=12, seed=""):
-    digest = hashlib.sha256(seed.encode("utf-8"))
-    for path in paths:
-        try:
-            relative_name = path.relative_to(BASE_DIR).as_posix()
-        except ValueError:
-            relative_name = path.name
-        digest.update(relative_name.encode("utf-8"))
-        digest.update(b"\0")
-        try:
-            with path.open("rb") as handle:
-                for chunk in iter(lambda: handle.read(128 * 1024), b""):
-                    digest.update(chunk)
-        except OSError:
-            digest.update(b"missing")
-        digest.update(b"\0")
-    return digest.hexdigest()[:length]
-
-
 APP_VERSION = load_app_version()
 RUNTIME_BACKEND_FINGERPRINT = content_fingerprint((
     BASE_DIR / "app.py",
     BASE_DIR / "account_api.py",
     BASE_DIR / "app_files.py",
+    BASE_DIR / "web_assets.py",
     BASE_DIR / "reader_api.py",
     BASE_DIR / "reader_audio.py",
     BASE_DIR / "reader_epub_parser.py",
@@ -159,6 +141,7 @@ RUNTIME_BACKEND_FINGERPRINT = content_fingerprint((
     BASE_DIR / "reader_chat_provider.py",
     BASE_DIR / "reader_chat_web.py",
     BASE_DIR / "reader_health.py",
+    BASE_DIR / "reader_health_store.py",
     BASE_DIR / "backup_crypto.py",
     BASE_DIR / "backup_settings.py",
     BASE_DIR / "pdf_translation.py",
@@ -171,6 +154,7 @@ BUILD_VERSION_FILES = (
     BASE_DIR / "static" / "pdf-translation.css",
     BASE_DIR / "static" / "pdf-translation.js",
     BASE_DIR / "static" / "pdf-metadata-worker.js",
+    BASE_DIR / "static" / "vendor" / "pdf-lib" / "pdf-lib-1.17.1.min.js",
     BASE_DIR / "templates" / "home.html",
     BASE_DIR / "templates" / "logs.html",
     BASE_DIR / "static" / "logs.css",
@@ -761,10 +745,11 @@ def update_import_job(job_id, **updates):
         return public_import_job(job)
 
 
-def upsert_book_index(book):
+def upsert_book_index(book, *, existing=None):
     summary = book_summary(book)
     with READER_IO_LOCK:
-        existing = load_book_index()
+        if existing is None:
+            existing = load_book_index()
         previous = next((item for item in existing if isinstance(item, dict) and item.get("id") == summary["id"]), None)
         books = [
             item for item in existing
@@ -1131,14 +1116,19 @@ def update_txt_chapter_title(book_id, chapter_index, title):
     chapters = book.get("chapters", [])
     if chapter_index < 0 or chapter_index >= len(chapters):
         raise ValueError("章节不存在")
+    return save_txt_chapter_title(book, chapter_index, title)
+
+
+def save_txt_chapter_title(book, chapter_index, title):
     title = clean_display_text(title, 120)
     if not title:
         raise ValueError("标题不能为空")
-    chapters[chapter_index]["title"] = title
-    chapters[chapter_index]["char_count"] = len(chapters[chapter_index].get("text", ""))
-    book["chapters"] = reindex_chapters(chapters)
+    chapter = book["chapters"][chapter_index]
+    if chapter.get("title") == title:
+        return book
+    # Only the label changes. Sentence positions, search passages and audio stay valid.
+    chapter["title"] = title
     book["updated_at"] = int(time.time())
-    invalidate_book_search(book)
     write_book_record(book)
     upsert_book_index(book)
     return book
@@ -1206,30 +1196,29 @@ def split_txt_chapter_at_line(book_id, chapter_index, line_index, title=""):
     lines = chapter.get("text", "").splitlines(keepends=True)
     if line_index < 0 or line_index >= len(lines):
         raise ValueError("行不存在")
+    if line_index == 0:
+        return save_txt_chapter_title(book, chapter_index, title or lines[0]), False
     chosen = clean_display_text(title or lines[line_index], 120)
     if not chosen:
         raise ValueError("标题不能为空")
-    if line_index == 0:
-        chapter["title"] = chosen
-    else:
-        before = "".join(lines[:line_index]).strip()
-        after = "".join(lines[line_index:]).strip()
-        if not before or not after:
-            raise ValueError("请选择章节中间的非空行作为新标题")
-        chapter["text"] = before
-        chapters.insert(chapter_index + 1, {
-            "title": chosen,
-            "kind": "chapter",
-            "level": 1,
-            "text": after,
-            "char_count": len(after),
-        })
+    before = "".join(lines[:line_index]).strip()
+    after = "".join(lines[line_index:]).strip()
+    if not before or not after:
+        raise ValueError("请选择章节中间的非空行作为新标题")
+    chapter["text"] = before
+    chapters.insert(chapter_index + 1, {
+        "title": chosen,
+        "kind": "chapter",
+        "level": 1,
+        "text": after,
+        "char_count": len(after),
+    })
     book["chapters"] = reindex_chapters(chapters)
     book["updated_at"] = int(time.time())
     invalidate_book_search(book)
     write_book_record(book)
     upsert_book_index(book)
-    return book
+    return book, True
 
 
 def refreshed_book_title(book, parsed):
@@ -1463,7 +1452,7 @@ def chapter_payload(book, chapter_index, include_book=True):
 
 
 load_dotenv()
-app = Flask(__name__)
+app = TransApp(__name__, BUILD_VERSION_FILES)
 app.secret_key = load_or_create_secret_key()
 app.config.update(
     TEMPLATES_AUTO_RELOAD=True,
@@ -2093,20 +2082,19 @@ def add_security_headers(response):
         "Permissions-Policy",
         "camera=(), microphone=(), geolocation=(), payment=(), usb=()",
     )
-    if request.path.startswith("/static/fonts/") and request.args.get("v"):
+    if request.path.startswith("/static/") and response.status_code >= 400:
+        response.headers["Cache-Control"] = "no-store"
+    elif request.path.startswith("/static/fonts/") and request.args.get("v"):
         response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
-    elif request.path.startswith("/api/") or request.path in {"/", "/login", "/logs", "/translate", "/translate/pdf", "/reader"} or request.path.startswith("/reader/books/"):
+    elif request.endpoint in {"download_reader_backup", "api_book_text_backup"} and response.direct_passthrough:
+        # send_file supplies its own cache policy, even on partial downloads.
+        response.headers["Cache-Control"] = "private, no-store"
+    elif request.endpoint in {"api_book_cover", "api_book_asset"} and response.direct_passthrough:
+        response.headers["Cache-Control"] = "private, no-cache"
+    elif (request.path.startswith(("/api/", "/reader/"))
+          or request.path in {"/", "/login", "/logs", "/translate", "/translate/pdf", "/reader"}):
         response.headers.setdefault("Cache-Control", "no-store")
-    if request.endpoint in {"api_book_text", "api_book_text_backup"} and response.status_code == 200 and not response.direct_passthrough:
-        response.vary.add("Accept-Encoding")
-        if request.accept_encodings["gzip"] > 0 and "Content-Encoding" not in response.headers:
-            raw = response.get_data()
-            if len(raw) >= 1024:
-                packed = gzip.compress(raw, compresslevel=1, mtime=0)
-                if len(packed) < len(raw):
-                    response.set_data(packed)
-                    response.headers["Content-Encoding"] = "gzip"
-    return response
+    return compress_json(response)
 
 
 @app.context_processor
@@ -2116,6 +2104,7 @@ def inject_asset_url():
         version = content_fingerprint((asset_path,))
         return url_for("static", filename=filename, v=version)
 
+    @lru_cache(maxsize=1)
     def app_version():
         build_version = content_fingerprint(
             BUILD_VERSION_FILES,

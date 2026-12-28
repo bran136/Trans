@@ -80,7 +80,9 @@ class ChatStoreTests(unittest.TestCase):
     def test_chat_only_restore_preserves_indexes_and_invalidates_old_and_new_requests(self):
         legacy = self.store.finish_turn(self.begin(), {**self.turn, "provider": "mimo"})
         web = {"status": "completed", "citations": [{"title": "标题", "url": "https://example.org/paper"}]}
-        chat = self.store.finish_turn(self.begin(legacy), {**self.turn, "web": web})
+        chat = self.store.finish_turn(self.begin(legacy), {**self.turn, "web": web, "asked_at": 75.5})
+        with self.assertRaisesRegex(ValueError, "消息无效"):
+            self.store.finish_turn(self.begin(chat), {**self.turn, "asked_at": "invalid"})
         with self.assertRaisesRegex(ValueError, "联网搜索引用"):
             self.store.finish_turn(self.begin(chat), {**self.turn, "web": {**web, "citations": [
                 {"title": "无效地址", "url": "javascript:alert(1)"}]}})
@@ -102,6 +104,12 @@ class ChatStoreTests(unittest.TestCase):
         def files():
             return {p.name: (p.stat().st_ino, p.read_bytes()) for p in self.directory.iterdir() if p != self.path}
         original = files()
+        # A check after preview must not block restore. Only the report should disappear.
+        self.b.app.testing = True
+        with patch.object(self.b, "require_auth", return_value=True):
+            client = self.b.app.test_client()
+            self.assertEqual(client.get(f"/api/books/{self.identity}/health?detail=1").status_code, 200)
+            self.assertIn(self.identity, client.get("/api/books?health=1").json["health"])
         self.restore(archive, "chats")
         self.assertEqual(files(), original)
         self.b.invalidate_tts_cache_stats.assert_not_called()

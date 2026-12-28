@@ -155,6 +155,9 @@
       const data = await api(`/api/books/${targetBook}/bookmarks`, options);
       if (own !== generation || targetBook !== readerState.currentBookId || !dialog.open) return;
       bookmarks = data.bookmarks;
+      for (const item of bookmarks) {
+        if (!item.stale) item.title = readerReferenceTitle(item);
+      }
       renderBookmarks();
       if (options.method === 'POST' && data.duplicate) status.textContent = '当前位置已有书签，未重复添加';
     } catch (error) { if (own === generation) status.textContent = error.message; }

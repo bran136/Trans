@@ -1,14 +1,17 @@
-<div class="chat-head">
+<div class="reader-panel-head chat-head">
   <button type="button" id="chatPicker" aria-controls="chatHistory" aria-expanded="false" title="管理本书对话">
     <span id="chatTitle">新对话</span>
     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
   </button>
-  <button type="button" class="chat-icon" id="chatNew" aria-label="新对话" title="新对话">
-    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
-  </button>
-  <button type="button" class="chat-icon" id="closeBookChat" aria-label="收起 AI 对话" title="收起 AI 对话">
-    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
-  </button>
+  <div id="chatResize" class="reader-panel-resize" role="separator" tabindex="0" aria-label="调整 AI 对话大小" aria-controls="bookChatPanel" title="拖动调整大小，双击恢复默认"></div>
+  <div class="chat-head-actions">
+    <button type="button" class="chat-icon" id="chatNew" aria-label="新对话" title="新对话">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+    </button>
+    <button type="button" class="chat-icon" id="closeBookChat" aria-label="收起 AI 对话" title="收起 AI 对话">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
+    </button>
+  </div>
 </div>
 <div id="chatHistory" aria-label="本书对话" hidden></div>
 <template id="chatRow">

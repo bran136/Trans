@@ -45,7 +45,7 @@ test('stale chat can be detected before streaming and after a partial response',
 // Keep the actual stream reader, click handlers and draft store. A hidden log,
 // as in a browser, has zero height even when messages continue to arrive.
 function chatPanel(stored = new Map()) {
-  const elements = {}, chats = [], requests = [];
+  const elements = {}, chats = [], requests = [], times = [];
   let stream, height = 160, top = 0;
   const node = () => ({
     hidden: false, isConnected: true, style: {}, dataset: {}, value: '', classList: { toggle() {} },
@@ -67,7 +67,11 @@ function chatPanel(stored = new Map()) {
     readerState: { currentBookId: 'a', displayedBookId: 'a', currentBook: { content_revision: 'v1' },
       currentChapter: 0, chapters: [{ title: '第一章' }], sentences: [{ text: '正文' }] },
     readerPanel: { position: () => ({ chapter: 0, sentence: 0 }) }, formatCacheTime() {},
-    document: { body: node(), createElement: node, createDocumentFragment: node,
+    document: { body: node(), createElement(tag) {
+      const el = node();
+      if (tag === 'time') times.push(el);
+      return el;
+    }, createDocumentFragment: node,
       createTextNode: () => ({ appendData(text) { height += text.length; } }) },
     window: { TransUI: { setupScrollFades() {}, feedback(el, text, type) {
       el.textContent = text; el.dataset.feedback = type;
@@ -81,7 +85,8 @@ function chatPanel(stored = new Map()) {
       return new Response(new ReadableStream({ start(controller) { stream = controller; } }));
     },
   });
-  const panel = vm.runInContext(before('reader-note.js', 'function createNoteEditor(')
+  const panel = vm.runInContext(before('reader-shelf.js', 'function uploadWithProgress(')
+    + before('reader-note.js', 'function createNoteEditor(')
     + fs.readFileSync(path.join(__dirname, '../static/reader-chat.js'), 'utf8') + '\nreaderChat', sandbox);
   const settle = () => new Promise(resolve => setImmediate(resolve));
   const chat = { id: 'one', title: '问答', revision: '1', turns: [{ question: '问题', answer: '回答' }] };
@@ -95,8 +100,32 @@ function chatPanel(stored = new Map()) {
     else stream.close();
     return settle();
   }
-  return { $, panel, chats, chat, requests, question, emit, settle };
+  return { $, panel, chats, chat, requests, question, emit, settle, times };
 }
+
+test('chat times use a plain legacy fallback and distinguish questions and answers across midnight', async () => {
+  const { panel, chats, chat, question, emit, times } = chatPanel();
+  const first = new Date(2025, 11, 31, 23, 58, 17);
+  const asked = new Date(2025, 11, 31, 23, 59, 57);
+  const next = new Date(2026, 0, 1, 0, 0, 29);
+  chat.turns[0].created_at = first.getTime() / 1000;
+  chats.push({ ...chat, updated_at: next.getTime() / 1000 });
+  await panel.open();
+  assert.deepEqual(times.map(t => t.dateTime), [first.toISOString(), first.toISOString()]);
+  assert.equal(times[0].textContent, times[1].textContent);
+  assert.doesNotMatch(times[0].textContent, /约/);
+  times.length = 0;
+  question();
+  assert.equal(times.length, 1);
+  assert.doesNotMatch(times[0].textContent, /约/);
+  times.length = 0;
+  await emit({ type: 'done', chat: { ...chat, turns: [...chat.turns,
+    { question: '追问', answer: '部分回答', stopped: true,
+      asked_at: asked.getTime() / 1000, created_at: next.getTime() / 1000 }] } });
+  assert.deepEqual(times.map(t => t.dateTime), [asked.toISOString(), next.toISOString()]);
+  assert.match(times[0].textContent, /^2025\D12\D31\D+23:59$/);
+  assert.match(times[1].textContent, /^2026\D01\D01\D+00:00$/);
+});
 
 test('reopening a restored book finds its first chat without attaching a draft to it', async () => {
   for (const draft of ['', '我的草稿']) {

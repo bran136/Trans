@@ -24,6 +24,10 @@ def index_revision(directory):
     return f'{INDEX_VERSION}:{revision(directory)}'
 
 
+def book_index_revision(book):
+    return f"{INDEX_VERSION}:{book.get('content_revision') or 'original'}"
+
+
 def check_index(directory, detail=False):
     path = directory / 'search.sqlite3'
     with closing(sqlite3.connect(f'{path.as_uri()}?mode=ro', uri=True, timeout=1)) as db:
@@ -101,7 +105,7 @@ def start_index(directory, root, load_book, paragraphs, logger):
             for abandoned in directory.glob('.search-*.sqlite3'):
                 abandoned.unlink(missing_ok=True)
             book = load_book()
-            if expected != f"{INDEX_VERSION}:{book.get('content_revision') or 'original'}":
+            if expected != book_index_revision(book):
                 return
             chapters = book.get('chapters', [])
             fd, name = tempfile.mkstemp(prefix='.search-', suffix='.sqlite3', dir=directory)

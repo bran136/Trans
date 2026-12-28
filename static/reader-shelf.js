@@ -208,6 +208,7 @@ async function loadBooks() {
     history.replaceState(history.state, "", url);
     const book = readerState.books.find(item => item.id === editBook);
     if (book) {
+      renderManageBooks();
       openReaderDialog($("manageDialog"));
       openBookMetadataEditor(book);
     }
@@ -217,8 +218,8 @@ async function loadBooks() {
 function renderBooks() {
   $("bookCount").textContent = `${readerState.books.length} 本`;
   renderBookList($("bookList"));
-  renderManageBooks();
-  readerStatistics.renderStatistics();
+  if ($("manageDialog").open) renderManageBooks();
+  if ($("statisticsDialog").open) readerStatistics.renderStatistics();
 }
 
 function filterLibraryBooks(books, inputId) {
@@ -227,27 +228,45 @@ function filterLibraryBooks(books, inputId) {
 }
 
 function renderBookList(list) {
-  list.innerHTML = "";
   if (!readerState.books.length) {
     list.innerHTML = '<div class="book-item"><strong>暂无书籍</strong><span>导入 TXT、EPUB 或 PDF</span></div>';
     return;
   }
   const shelfBooks = readerLibrary.filter(filterLibraryBooks(recentlyOpenedBooks(), "shelfSearch"));
   $("bookCount").textContent = shelfBooks.length !== readerState.books.length ? `${shelfBooks.length} / ${readerState.books.length} 本` : `${readerState.books.length} 本`;
-  if (!shelfBooks.length) list.innerHTML = '<div class="manage-empty">没有匹配的书籍</div>';
-  shelfBooks.forEach((book) => {
-    const button = document.createElement("button");
-    button.className = `book-item ${book.id === readerState.currentBookId ? "active" : ""}`;
-    button.type = "button";
-    button.innerHTML = `
-      <strong>${escapeHtml(book.title)}</strong>
-      <span>${escapeHtml(formatBookAuthor(book))} · ${formatProgress(book)}</span>
-    `;
-    readerLibrary.decorate(button, book);
-    button.addEventListener("click", async () => {
-      await openBook(book.id, book.progress?.chapter || 0, book.progress?.sentence || 0);
-    });
-    list.appendChild(button);
+  if (!shelfBooks.length) {
+    list.innerHTML = '<div class="manage-empty">没有匹配的书籍</div>';
+    return;
+  }
+  // Statistics may update the shelf. Keep unchanged images mounted, including lazy ones.
+  const cards = new Map(shelfBooks.map(book => [book.id, null]));
+  for (const node of Array.from(list.children)) {
+    if (cards.has(node.dataset.bookId)) cards.set(node.dataset.bookId, node);
+    else node.remove();
+  }
+  shelfBooks.forEach((book, index) => {
+    let button = cards.get(book.id);
+    if (!button) {
+      button = document.createElement("button");
+      button.type = "button";
+      button.className = "book-item";
+      button.dataset.bookId = book.id;
+      button.innerHTML = '<strong></strong><span class="shelf-meta"></span><small></small>';
+    }
+    button.classList.toggle("active", book.id === readerState.currentBookId);
+    const caption = readerLibrary.caption(book);
+    const label = `${book.title} · ${caption}`;
+    if (button.title !== label) button.title = label;
+    const setText = (selector, value) => {
+      const node = button.querySelector(selector);
+      if (node.textContent !== value) node.textContent = value;
+    };
+    setText("strong", book.title);
+    setText(".shelf-meta", `${formatBookAuthor(book)} · ${formatProgress(book)}`);
+    setText("small", caption);
+    readerLibrary.updateCover(button, book);
+    button.onclick = () => openBook(book.id, book.progress?.chapter || 0, book.progress?.sentence || 0);
+    if (list.children[index] !== button) list.insertBefore(button, list.children[index] || null);
   });
 }
 

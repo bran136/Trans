@@ -171,18 +171,28 @@ const readerStatistics = (() => {
       while (!controller.signal.aborted) {
         const timeout = setTimeout(() => controller.abort(), 10000);
         const previousBooks = new Map(readerState.books.map(book => [book.id, book]));
-        let data, library;
+        const loadReports = !readerHealth.ready();
+        let data, library, audioError;
         try {
           const previous = readerState.audioStatistics;
           const query = previous?.ready ? `?${new URLSearchParams({
             since: previous.updated_at, profile: previous.profile_key, chunk: previous.chunk_chars,
           })}` : "";
           [data, library] = await Promise.all([
-            api(`/api/reader/audio-statistics${query}`, { signal: controller.signal }),
-            api("/api/books", { signal: controller.signal }),
+            api(`/api/reader/audio-statistics${query}`, { signal: controller.signal })
+              .catch(error => { audioError = error; }),
+            api(loadReports ? "/api/books?health=1" : "/api/books", { signal: controller.signal }),
           ]);
         } finally {
           clearTimeout(timeout);
+        }
+        // A failure in audio statistics should not disable the book reports.
+        if (audioError) {
+          if (loadReports && readerState.statisticsController === controller && $("statisticsDialog").open) {
+            mergeStatisticsBooks(library.books || [], previousBooks);
+            renderStatistics(library.health || {});
+          }
+          throw audioError;
         }
         if (controller.signal.aborted) return;
         readerState.audioStatistics = data.unchanged
@@ -193,7 +203,7 @@ const readerStatistics = (() => {
         if (repairLocal || localSnapshot === null || localSnapshot !== readerState.audioStatistics?.updated_at) await loadLocal(repairLocal);
         if (controller.signal.aborted) return;
         if (data.ready && !data.error && !readerState.localStatisticsError) readerState.statisticsUpdatedAt = Date.now();
-        renderStatistics();
+        renderStatistics(loadReports ? library.health || {} : undefined);
         if (!data.refreshing) break;
         await new Promise(resolve => {
           const finish = () => { clearTimeout(timer); controller.signal.removeEventListener("abort", finish); resolve(); };
@@ -272,12 +282,37 @@ const readerStatistics = (() => {
     if ($("statisticsDialog").open) refreshAudioStatistics();
   }
 
-  function renderStatistics() {
-    const summary = $("statisticsSummary");
+  // Keep all cards attached so a hidden book still receives its inspection result.
+  function filterStatistics() {
     const list = $("statisticsList");
-    if (!summary || !list) return;
+    const issuesOnly = $("healthFilter").getAttribute("aria-pressed") === "true";
+    const tag = $("statisticsTag").value;
+    const matches = tag || $("statisticsSearch").value.trim()
+      ? new Set(filterLibraryBooks(readerState.books, "statisticsSearch")
+        .filter(book => !tag || book.library?.tags?.includes(tag)).map(book => book.id))
+      : null;
+    let visible = 0;
+    for (const card of list.children) {
+      const health = (issuesOnly || matches) && card.querySelector(".book-health");
+      const hidden = (matches && !matches.has(health.dataset.health)) || (issuesOnly && !health.classList.contains("needs-review"));
+      if (card.hidden !== hidden) card.hidden = hidden;
+      if (!hidden) visible++;
+    }
+    const summary = $("statisticsSummary"), count = `${visible} 本`;
+    if (summary.textContent !== count) summary.textContent = count;
+    const empty = $("healthEmpty");
+    empty.hidden = visible > 0;
+    if (!visible) {
+      empty.textContent = !list.children.length ? "暂无书籍。" : matches && !matches.size ? "没有匹配的书籍。"
+        : matches ? "匹配的书籍中暂未发现异常。" : "当前检查结果中没有异常。";
+    }
+  }
+
+  function renderStatistics(savedReports) {
+    const list = $("statisticsList");
+    if (!list) return;
     const books = recentlyOpenedBooks();
-    summary.textContent = `共 ${books.length} 本`;
+    readerLibrary.syncTags($("statisticsTag"));
     const snapshot = readerState.audioStatistics;
     const busy = !!readerState.statisticsController && (!snapshot?.ready || snapshot?.refreshing || readerState.statisticsManualRefresh)
       && !readerState.statisticsError && !readerState.localStatisticsError;
@@ -326,13 +361,27 @@ const readerStatistics = (() => {
       readerHealth.attach(item, book);
       list.appendChild(item);
     });
-    readerHealth.sync(books);
+    readerHealth.sync(books, savedReports);
+    filterStatistics();
     list.scrollTop = scrollTop;
   }
 
   function bindControls() {
+    const search = $("statisticsSearch"), form = $("statisticsSearchForm");
+    function applyFilters() {
+      filterStatistics();
+      $("statisticsList").scrollTop = 0;
+    }
+    search.addEventListener("input", applyFilters);
+    $("statisticsTag").addEventListener("change", applyFilters);
+    form.addEventListener("submit", event => {
+      event.preventDefault();
+      applyFilters();
+      search.blur();
+    });
     $("statisticsBtn").addEventListener("click", () => {
-      renderStatistics();
+      form.reset();
+      $("statisticsList").scrollTop = 0;
       openReaderDialog($("statisticsDialog"));
       refreshAudioStatistics();
     });
@@ -340,6 +389,7 @@ const readerStatistics = (() => {
     $("refreshStatisticsBtn").addEventListener("click", () => refreshAudioStatistics(true));
     $("statisticsDialog").addEventListener("close", () => {
       if (!$("statisticsDialog").open) {
+        readerHealth.close();
         readerState.statisticsController?.abort();
         renderBooks();
       }
@@ -350,6 +400,6 @@ const readerStatistics = (() => {
 
   return {
     refreshAudioStatistics, notifyAudioStatistics, syncListeningStatistics, refreshLocalAudioStatistics,
-    renderStatistics, bindControls,
+    renderStatistics, filterStatistics, bindControls,
   };
 })();

@@ -25,6 +25,7 @@ from flask import jsonify, redirect, render_template, request, send_file, url_fo
 from werkzeug.utils import secure_filename
 
 import reader_annotations
+import reader_health_store
 import reader_records
 import reader_search
 from app_files import READER_DIR, write_json_atomic, write_private_bytes_atomic, write_private_text_atomic
@@ -44,7 +45,11 @@ def install(app, b):
     def api_books():
         if not b.require_auth():
             return jsonify({"error": "unauthorized"}), 401
-        return jsonify({"books": load_book_index_or_rebuild(), "supported": sorted(b.SUPPORTED_BOOK_EXTENSIONS)})
+        books = load_book_index_or_rebuild()
+        data = {"books": books, "supported": sorted(b.SUPPORTED_BOOK_EXTENSIONS)}
+        if request.args.get("health") == "1":
+            data["health"] = reader_health_store.for_shelf(b, books)
+        return jsonify(data)
 
     @app.route("/api/book-imports")
     def api_book_imports():
@@ -222,6 +227,16 @@ def install(app, b):
                 if result is not None:
                     if cursor and request.args.get("revision") != result["revision"]:
                         return jsonify({"error": "书籍内容已更新，请重新搜索"}), 409
+                    # TXT titles may change without moving a single indexed passage.
+                    if result["results"] and read_book_summary(book_id)["format"] == "txt":
+                        with READER_IO_LOCK:
+                            book = read_book_base(book_id)
+                            if result["revision"] != reader_search.book_index_revision(book):
+                                return jsonify({"error": "书籍内容已更新，请重新搜索"}), 409
+                            chapters = book["chapters"]
+                            for hit in result["results"]:
+                                if type(hit["chapter"]) is int and 0 <= hit["chapter"] < len(chapters):
+                                    hit["title"] = chapters[hit["chapter"]].get("title", "")
                     return jsonify(result)
             status_path = directory / "search-status.json"
             try:
@@ -734,9 +749,10 @@ def install(app, b):
                         "error": "该书正在生成离线缓存，请等待任务完成",
                         "job": active,
                     }), 409
-                book = b.split_txt_chapter_at_line(book_id, chapter_index, line_index, payload.get("title", ""))
+                book, split = b.split_txt_chapter_at_line(book_id, chapter_index, line_index, payload.get("title", ""))
                 cleanup_started = time.perf_counter()
-                b.delete_tts_offline_refs(book_id)
+                if split:
+                    b.delete_tts_offline_refs(book_id)
                 cleanup_seconds = time.perf_counter() - cleanup_started
             app.logger.info(
                 "txt chapter title added ip=%s book=%s chapter=%s line=%s cleanup=%.3fs total=%.3fs",
@@ -749,6 +765,7 @@ def install(app, b):
             )
             return jsonify({
                 "ok": True,
+                "split": split,
                 "book": book_summary(book),
                 "chapters": book_chapter_summaries(book),
             })

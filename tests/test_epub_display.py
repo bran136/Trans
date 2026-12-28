@@ -71,10 +71,65 @@ class EpubDisplayTests(unittest.TestCase):
         token = self.client.get(health).json["token"]
         self.assertEqual(self.client.post(health, json={"token": token}).status_code, 200)
         self.assertFalse(cache.exists())
+        report = self.client.get("/api/books?health=1").json["health"][identity]
+        self.assertTrue(report["detail"])
+        self.assertIsNone(report["token"])
         self.assertTrue(self.client.get(url + "/chapters/0").json["chapter"]["epub"])
+        self.assertEqual(self.client.get("/api/books?health=1").json["health"][identity], report)
         self.assertEqual(cache.read_bytes(), good)
         self.assertEqual(self.source.read_bytes(), original)
         self.assertEqual(self.client.get(url + "/highlights").json["highlights"][0]["quote"], "重点的")
+        # Keep the revision, number of chapters and source, change just the chapter path.
+        book = self.b.read_book_record(identity)
+        book["chapters"][0]["href"] = "different.htm"
+        self.b.write_book_record(book)
+        self.assertNotIn(identity, self.client.get("/api/books?health=1").json["health"])
+
+    def test_health_preserves_old_cache_when_epub_member_is_corrupt(self):
+        self.display("<p>original text</p>")
+        identity = self.book["id"]
+        self.b.upsert_book_index(self.book)
+        (self.source.parent / "search-revision").write_text("rev1")
+        cache = self.b.book_chapter_cache_path(identity, 0)
+        cache.write_text(json.dumps(dict(json.loads(cache.read_bytes()), parser_version=-1)))
+        original = cache.read_bytes()
+        health = f"/api/books/{identity}/health?detail=1"
+        orphan = self.b.book_chapter_cache_path(identity, 1)
+        orphan.write_bytes(original)
+        plan = self.client.get(health).json
+        self.assertIsNotNone(plan["token"])
+        self.assertTrue(any("其中 1 章无法从原书重建" in row["message"] for row in plan["checks"]))
+        # Keep the member names intact, but break the ZIP checksum.
+        self.source.write_bytes(self.source.read_bytes().replace(b"original text", b"damaged  text"))
+        with self.client.session_transaction() as session:
+            session["csrf_token"] = "x" * 32
+        self.client.environ_base["HTTP_X_CSRF_TOKEN"] = "x" * 32
+        self.assertEqual(self.client.post(health, json={"token": plan["token"]}).status_code, 409)
+        report = self.client.get(health).json
+        self.assertIsNone(report["token"])
+        self.assertTrue(any(row["problem"] and "已保留" in row["message"] for row in report["checks"]))
+        self.assertEqual(cache.read_bytes(), original)
+        self.assertEqual(orphan.read_bytes(), original)
+
+    def test_health_checks_every_cached_chapter_of_large_epub(self):
+        identity = self.book["id"]
+        with zipfile.ZipFile(self.source, "w") as zf:
+            zf.writestr("one.htm", "<p>正文</p>")
+        self.book["chapters"] *= 2001
+        self.b.write_book_record(self.book)
+        self.b.upsert_book_index(self.book)
+        directory = self.b.book_chapter_cache_dir(identity)
+        directory.mkdir(exist_ok=True)
+        for index in range(2001):
+            data = dict(index=index, parser_version=self.b.CHAPTER_CACHE_VERSION,
+                        content_revision="rev1", text="正文", char_count=2)
+            (directory / f"{index:06d}.json").write_text(json.dumps(data))
+        health = f"/api/books/{identity}/health"
+        self.assertFalse(any(c["label"] == "章节缓存" for c in self.client.get(health).json["checks"]))
+        rows = self.client.get(health + "?detail=1").json["checks"]
+        check = next(c for c in rows if c["label"] == "章节缓存")
+        self.assertEqual(check["message"], "检查 2001 章，异常 0 章")
+        self.assertFalse(check["problem"])
 
     def test_repeated_markers_and_images(self):
         result, runs = self.display(

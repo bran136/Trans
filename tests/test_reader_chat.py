@@ -2,6 +2,7 @@
 import copy
 import json
 import sqlite3
+import time
 import unittest
 import uuid
 import zipfile
@@ -82,6 +83,14 @@ class ReaderChatTests(unittest.TestCase):
         response = self.send(**overrides)
         self.assertEqual(response.status_code, 200, response.data)
         return [json.loads(line) for line in response.data.splitlines()]
+
+    def test_separate_question_and_answer_times_are_server_assigned(self):
+        self.responses.append(Stream("答复"))
+        with patch("reader_chat_api.time", wraps=time) as clock:
+            clock.time.side_effect = [1700000059.5, 1700000061.25]
+            chat = self.events(asked_at=123)[-1]["chat"]
+        saved = self.client.get(self.base + "/" + chat["id"]).json["chat"]["turns"][0]
+        self.assertEqual((saved["asked_at"], saved["created_at"]), (1700000059.5, 1700000061.25))
 
     def test_tools_read_on_demand_and_validate_selection(self):
         self.responses.extend([tools(("search_book", {"keyword": "河"}), ("list_chapters", {"start": 1})),

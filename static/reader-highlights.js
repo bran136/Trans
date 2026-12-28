@@ -118,6 +118,7 @@ const readerHighlights = (() => {
       if (data.content_revision !== revision) throw Error('正文已更新，请重新打开本书');
       const previous = items;
       items = data.highlights.sort((a, b) => a.chapter - b.chapter || a.sentence - b.sentence || a.start - b.start);
+      for (const item of items) item.title = readerReferenceTitle(item);
       if (items.length !== previous.length || items.some((item, i) => previous[i]?.id !== item.id)) paint();
       if (visible()) list();
       if (method === 'POST') feedback('已划线', 'success');

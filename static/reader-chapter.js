@@ -141,6 +141,14 @@ function returnToShelf() {
   showShelfView();
 }
 
+// TXT chapter names can change while saved positions stay valid. Keep the
+// original caption for excerpts from a different edition.
+function readerReferenceTitle(item, revision = item.content_revision) {
+  const book = readerState.currentBook;
+  if (book?.format !== "txt" || revision !== (book.content_revision || "")) return item.title;
+  return readerState.chapters[item.chapter]?.title || item.title;
+}
+
 function renderChapterSelect() {
   const list = $("chapterSelectList");
   list.innerHTML = "";

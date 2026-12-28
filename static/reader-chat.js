@@ -221,23 +221,33 @@ const readerChat = (() => {
     if (!show && current) restoreView(current);
   }
 
-  function renderQuestion(turn) {
+  function appendTime(parent, seconds) {
+    if (!Number.isFinite(seconds) || seconds <= 0) return;
+    const date = new Date(seconds * 1000);
+    const time = element('time', '', BOOK_DATE_FORMATTER.format(date));
+    time.dateTime = date.toISOString();
+    parent.append(time);
+  }
+  function appendQuestion(article, turn) {
     const question = element('div', 'chat-question');
     if (turn.quote) question.append(element('blockquote', '', turn.quote));
     question.append(turn.question);
-    return question;
+    article.append(question);
+    appendTime(article, turn.asked_at ?? turn.created_at);
   }
   function renderTurn(s, turn) {
     const article = element('article');
     const answer = element('div', 'chat-answer');
     answer.append(chatMarkdown(turn.answer));
-    article.append(renderQuestion(turn), answer);
+    appendQuestion(article, turn);
+    article.append(answer);
     if (turn.sources?.length) {
       const sources = element('details');
       sources.append(element('summary', '', '本书出处 · ' + turn.sources.length));
       for (const [i, source] of turn.sources.entries()) {
         const stale = turn.content_revision !== s.revision;
-        const jump = button(stale ? source.title + ' · 正文已更新' : '定位到 ' + source.title, async () => {
+        const title = readerReferenceTitle(source, turn.content_revision);
+        const jump = button(stale ? source.title + ' · 正文已更新' : '定位到 ' + title, async () => {
           if (!active(s) || s.busy || stale) return;
           jump.disabled = true;
           try { await readerPanel.jump(source, turn.content_revision); }
@@ -250,8 +260,11 @@ const readerChat = (() => {
       article.append(sources);
     }
     if (turn.web) article.append(chatWebSources(turn.web));
-    const actions = element('div', 'chat-actions', [turn.provider === 'mimo' ? 'MiMo' : 'DeepSeek',
-      turn.stopped ? '已停止' : ''].filter(Boolean).join(' · '));
+    const actions = element('div', 'chat-actions');
+    const provider = turn.provider === 'mimo' ? 'MiMo' : 'DeepSeek';
+    if (turn.stopped) actions.append(element('span', 'chat-stopped-provider', provider + ' ·'), '已停止');
+    else actions.append(provider);
+    appendTime(actions, turn.created_at);
     const copy = button('复制', async () => {
       try { await navigator.clipboard.writeText(turn.answer); copy.textContent = '已复制'; }
       catch { copy.textContent = '请手动复制'; }
@@ -498,7 +511,8 @@ const readerChat = (() => {
     const answer = element('div', 'chat-answer');
     const text = document.createTextNode('');
     answer.append(text);
-    pending.append(renderQuestion({ question: payload.question, quote: payload.passage?.quote }), answer);
+    appendQuestion(pending, { question: payload.question, quote: payload.passage?.quote, asked_at: Date.now() / 1000 });
+    pending.append(answer);
     if (!s.chat.id) log.replaceChildren();
     log.append(pending);
     s.stream = stream;

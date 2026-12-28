@@ -42,12 +42,13 @@ def _timestamp(value):
 
 
 def _validate_turn(turn):
-    if (not isinstance(turn, dict) or set(turn) - {"quote", "web"} != TURN_KEYS
+    if (not isinstance(turn, dict) or set(turn) - {"quote", "web", "asked_at"} != TURN_KEYS
             or not _text(turn["question"], 4000) or not _text(turn["answer"], 32000)
             or not _text(turn.get("quote", ""), 2000, optional=True)
             or turn["provider"] not in ("deepseek", "mimo") or turn["scope"] not in ("read", "all")
             or not _position(turn, allow_empty=True) or not _text(turn["content_revision"], 2000, optional=True)
             or not _timestamp(turn["created_at"]) or type(turn["stopped"]) is not bool
+            or "asked_at" in turn and not _timestamp(turn["asked_at"])
             or not isinstance(turn["sources"], list) or len(turn["sources"]) > 8):
         raise ValueError("AI 对话消息无效")
     if "web" in turn:

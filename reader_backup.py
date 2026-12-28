@@ -6,7 +6,6 @@ from contextlib import contextmanager, nullcontext, ExitStack
 import fcntl
 import hashlib
 import json
-import math
 import os
 from pathlib import Path, PurePosixPath
 import re
@@ -20,6 +19,7 @@ import zipfile
 import backup_crypto
 import backup_settings
 import reader_chat_store as chats
+import reader_health_store
 import reader_records as records
 import reader_search
 
@@ -863,6 +863,8 @@ class ReadingBackups:
                 with b.READER_IO_LOCK:
                     if self.fingerprint(identity) != token:
                         raise ValueError("书籍已变化，请刷新对比后确认")
+                    # All other book restores replace the directory without its report.
+                    reader_health_store.invalidate(target)
                     os.replace(incoming / chats.CHAT_FILE, target / chats.CHAT_FILE)
                     chats.invalidate_pending(identity)
                 self.finish_restore(job, f"已恢复：{entry['title']}", archive)
@@ -1035,17 +1037,12 @@ class ReadingBackups:
                 shutil.rmtree(stage, ignore_errors=True)
 
     def validate_refs(self, refs, entry, stage, chapter_count):
-        if not isinstance(refs, list) or len(refs) > 500000:
+        if not isinstance(refs, list) or len(refs) > records.MAX_AUDIO_REFS:
             raise ValueError("固定音频记录无效")
         allowed = set(entry.get("audio", []))
         for row in refs:
             if (not isinstance(row, dict) or any(k not in row for k in REF_COLUMNS) or row["book_id"] != entry["id"]
-                    or any(not KEY.fullmatch(str(row[k])) for k in ("cache_key", "chapter_hash", "profile_key"))
-                    or type(row["chapter_index"]) is not int or not 0 <= row["chapter_index"] < chapter_count
-                    or type(row["sentence_index"]) is not int or row["sentence_index"] < 0
-                    or not isinstance(row["sentence_text"], str) or len(row["sentence_text"]) > 10000
-                    or row["audio_format"] not in self.b.TTS_AUDIO_FORMATS
-                    or type(row["created_at"]) not in (int, float) or not math.isfinite(row["created_at"])):
+                    or not records.valid_audio_ref(row, chapter_count, self.b.TTS_AUDIO_FORMATS)):
                 raise ValueError("固定音频记录无效")
             if entry.get("pinned_sentences") is None:
                 raise ValueError("固定音频清单无效")

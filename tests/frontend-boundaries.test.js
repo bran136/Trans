@@ -61,6 +61,86 @@ test('reader scripts in template order bind the real controls once before startu
   }
 });
 
+test('shelf refresh retains the cover but uses current progress and respects restored editions', () => {
+  const $ = dom(), book = { id: 'abc', title: '原书', cover_url: '/cover', content_revision: 'v1',
+    chapter_count: 4, progress: { chapter: 2, sentence: 8 } };
+  const cover = { getAttribute: () => '/cover', dataset: { revision: 'v1' },
+    replaceWith(image) { card.image = image; } };
+  const card = { dataset: { bookId: book.id }, classList: { toggle() {} }, image: cover,
+    querySelector(selector) { return selector === '.shelf-cover' ? this.image : $(selector); } };
+  const list = { children: [card], set innerHTML(_) { assert.fail('shelf was cleared'); } };
+  const context = vm.createContext({ $, readerState: { books: [book] }, recentlyOpenedBooks: () => [book],
+    Image: class { dataset = {}; }, openBook: (...args) => args });
+  $('shelfSearch').value = '';
+  vm.runInContext(code('reader-library.js', 'function updateCover(', 'function edit(')
+    + 'const readerLibrary = { updateCover, filter: books => books, caption: () => "" };'
+    + code('reader-shelf.js', 'function formatProgress(', 'function bookProgressPercent(')
+    + code('reader-shelf.js', 'function filterLibraryBooks(', 'function renderManageBooks('), context);
+  context.renderBookList(list);
+  assert.equal(card.image, cover);
+  assert.deepEqual(card.onclick(), ['abc', 2, 8]);
+  book.content_revision = 'v2';
+  context.renderBookList(list);
+  assert.notEqual(card.image, cover);
+  assert.equal(card.image.src, '/cover');
+});
+
+test('statistics combines search, categories and issue status without rebuilding the list', () => {
+  const $ = dom(), books = [
+    { id: 'a', title: '夜航', author: 'Alice', library: { tags: ['游记', '散文'] } },
+    { id: 'b', title: '夜色', author: 'Bob', library: { tags: ['散文'] } },
+    { id: 'c', title: '日记', author: 'Alice' },
+  ];
+  const search = $('statisticsSearch'), tag = $('statisticsTag'), list = $('statisticsList');
+  const issues = new Set(['b']);
+  $('healthFilter').getAttribute = () => String(issuesOnly);
+  let issuesOnly = false;
+  tag.value = search.value = '';
+  tag.options = [];
+  tag.replaceChildren = (...options) => { tag.options = options; };
+  list.children = books.map(book => ({
+    hidden: false, querySelector: () => ({ dataset: { health: book.id },
+      classList: { contains: () => issues.has(book.id) } }),
+  }));
+  const visible = () => list.children.map(card => !card.hidden);
+  const context = vm.createContext({ $, readerState: { books }, Option: class {
+    constructor(label, value) { this.value = value; }
+  } });
+  vm.runInContext(code('reader-library.js', 'function syncTags(', 'function filter(')
+    + code('reader-shelf.js', 'function filterLibraryBooks(', 'function renderBookList(')
+    + code('reader-statistics.js', 'function filterStatistics(', 'function renderStatistics('), context);
+  context.syncTags(tag);
+  assert.equal(tag.options.length, 3);
+  const count = $('statisticsSummary');
+  context.filterStatistics();
+  assert.equal(count.textContent, '3 本');
+  search.value = '  ALICE  ';
+  context.filterStatistics();
+  assert.deepEqual(visible(), [true, false, true]);
+  assert.equal(count.textContent, '2 本');
+  tag.value = '散文';
+  context.syncTags(tag);
+  context.filterStatistics();
+  assert.deepEqual(visible(), [true, false, false]);
+  assert.equal(count.textContent, '1 本');
+  issuesOnly = true;
+  context.filterStatistics();
+  assert.equal($('healthEmpty').hidden, false);
+  assert.equal(count.textContent, '0 本');
+  issues.add('a');
+  context.filterStatistics();
+  assert.equal($('healthEmpty').hidden, true);
+  assert.deepEqual(visible(), [true, false, false]);
+  assert.equal(count.textContent, '1 本');
+  search.value = '夜';
+  context.filterStatistics();
+  assert.deepEqual(visible(), [true, true, false]);
+  assert.equal(count.textContent, '2 本');
+  books.forEach(book => delete book.library);
+  context.syncTags(tag);
+  assert.equal(tag.value, '');
+});
+
 test('empty local downloads need no server counts, but unindexed audio stays unverified', async () => {
   let keys = [];
   const db = { transaction() {

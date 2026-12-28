@@ -1,5 +1,5 @@
 /* The reader panel owns sizing. Only the thread or its history can scroll. */
-#bookChatPanel :is(.chat-head, .chat-row, .chat-meta, .chat-feedback, #chatPassage, .chat-compose, .chat-actions) {
+#bookChatPanel :is(.chat-head-actions, .chat-row, .chat-meta, .chat-feedback, #chatPassage, .chat-compose, .chat-actions) {
   display: flex; align-items: center; gap: 5px;
 }
 #bookChatPanel button {
@@ -16,7 +16,8 @@
 #bookChatPanel :is(#chatTitle, #chatQuote, .chat-entry span) {
   display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.chat-head { flex: none; padding-bottom: 5px; border-bottom: 1px solid var(--line); }
+.chat-head { padding-bottom: 5px; border-bottom: 1px solid var(--line); }
+.chat-head-actions { flex: none; justify-self: end; }
 #bookChatPanel #chatPicker { margin-right: auto; padding-left: 1px; font-size: 15px; font-weight: 600; }
 #chatPicker[aria-expanded="true"] svg { transform: rotate(180deg); }
 #chatHistory, #chatLog {
@@ -38,7 +39,7 @@
   font-size: 13px; color: var(--muted); white-space: pre-line;
 }
 #chatLog .chat-question {
-  width: fit-content; max-width: 95%; margin: 0 0 12px auto; padding: 8px 12px;
+  width: fit-content; max-width: 95%; margin-left: auto; padding: 8px 12px;
   white-space: pre-wrap; color: var(--ink); background: var(--selected); border-radius: 13px 13px 3px 13px;
 }
 #chatLog blockquote {
@@ -48,15 +49,20 @@
   font: 14px/1.75 var(--reader-font-family, sans-serif); white-space: pre-wrap;
 }
 #chatLog .chat-question blockquote { margin-top: 0; font-size: 13px; border-left-color: var(--accent); }
-#chatLog .chat-answer { white-space: pre-wrap; }
+#chatLog time { color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+#chatLog .chat-question + time { display: block; margin: 2px 2px 0 0; line-height: 1.5; text-align: right; }
+#chatLog .chat-answer { margin-top: 7px; white-space: pre-wrap; }
 #chatLog .chat-answer > div + div { margin-top: 3px; }
 #chatLog .chat-answer :is(h1, h2, h3) { margin: 10px 0 4px; font-size: 1.1em; }
 #chatLog .chat-answer > :first-child { margin-top: 0; }
 #chatLog code, #chatLog pre { background: var(--subtle); border-radius: 5px; padding: 2px 4px; }
 #chatLog pre { white-space: pre-wrap; padding: 8px; }
 #chatLog a, #chatLog summary { color: var(--accent-strong); }
-#chatLog .chat-actions { color: var(--muted); font-size: 12px; margin: 3px 0 9px; }
-#chatLog .chat-actions button { margin-left: auto; color: inherit; font-size: inherit; }
+#chatLog .chat-actions { container-type: inline-size; flex-wrap: wrap; color: var(--muted); font-size: 12px; margin: 3px 0 9px; }
+#chatLog .chat-actions button { flex: none; margin-left: auto; color: inherit; font-size: inherit; }
+@container (max-width: 300px) {
+  #chatLog .chat-stopped-provider { display: none; }
+}
 #chatLog summary { width: fit-content; font-size: 13px; cursor: pointer; padding: 5px 0; }
 #chatLog details button { color: var(--accent-strong); padding-left: 0; min-height: 28px; text-align: left; }
 #chatLog details button:disabled { color: var(--muted); opacity: 1; }
@@ -90,6 +96,11 @@
 #chatQuestion::placeholder { color: var(--muted); }
 #chatDock #chatSend { color: var(--panel); background: var(--accent); border-radius: 50%; }
 #chatSend:not(.is-streaming) rect, #chatSend.is-streaming path { display: none; }
+.mobile-reading .bottom-panel .chat-head { padding-bottom: 0; }
+.mobile-reading #bookChatPanel.bottom-panel #chatPicker { max-width: 100%; font-size: 13px; }
+.mobile-reading .bottom-panel #chatLog { padding-top: 6px; }
+.mobile-reading .bottom-panel #chatDock .chat-meta { min-height: 24px; }
+.mobile-reading .bottom-panel #chatDock .chat-input { padding-block: 4px; }
 @media (hover: hover) {
   #bookChatPanel button:hover:not(:disabled) { background: var(--subtle); }
   #chatDock #chatSend:hover:not(:disabled) { background: var(--accent-strong); }

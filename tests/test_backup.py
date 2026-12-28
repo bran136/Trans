@@ -100,6 +100,158 @@ class ReadingBackupTests(unittest.TestCase):
         self.assertEqual(summary["library"]["tags"], library["tags"])
         self.assertEqual(client.get(summary["cover_url"]).data, base64.b64decode(library["cover"]))
 
+    def test_txt_title_only_keeps_positions_search_and_fixed_audio(self):
+        client, url = self.reader_client()
+        identity = self.book["id"]
+        directory = self.b.book_dir(identity)
+        chapter = url + "/chapters/0"
+        self.book["audio_revision"] = "restored-audio"
+        self.book["progress"]["percent"] = 50
+        self.b.write_book_record(self.book)
+        self.b.write_book_progress(self.book)
+        self.add_audio()
+        refs = self.service.current_refs(identity)
+        (directory / "search-revision").write_text(self.book["content_revision"])
+        with patch.object(self.b.reader_search.threading.Thread, "start", lambda thread: thread.run()):
+            self.assertEqual(client.post(url + "/search-index").status_code, 202)
+        self.b.ensure_tts_sentence_counts(self.book, {}, notify_statistics=False)
+        indexes = [directory / name for name in ("search.sqlite3", "search-revision", "tts_sentence_counts.json")]
+        before = [path.read_bytes() for path in indexes]
+        passage = dict(chapter=0, sentence=0, start=0, last=0, end=3, quote="第一句",
+                       content_revision=self.book["content_revision"])
+        self.assertEqual(client.post(url + "/highlights", json=passage).status_code, 200)
+        client.get(url + "/health?detail=1")
+        with patch.object(self.b, "write_book_record", side_effect=AssertionError("unchanged title")):
+            self.assertEqual(client.patch(chapter + "/title", json={"title": " 第一章 "}).status_code, 200)
+        self.assertTrue(client.get("/api/books?health=1").json["health"][identity]["detail"])
+
+        for method, action, title in (("PATCH", "title", "只改章名"), ("POST", "split", "首行标题")):
+            response = client.open(chapter + "/" + action, method=method, json={"title": title, "line_index": 0})
+            self.assertEqual(response.status_code, 200)
+            if action == "split":
+                self.assertFalse(response.json["split"])
+            current = self.b.read_book_record(identity)
+            for key in ("progress", "content_revision", "audio_revision"):
+                self.assertEqual(current[key], self.book[key])
+            self.assertEqual(current["chapters"], [{**self.book["chapters"][0], "title": title}])
+            self.assertFalse(client.get(url + "/bookmarks").json["bookmarks"][0]["stale"])
+            lines = client.get(url + "/highlights").json
+            self.assertEqual(lines["content_revision"], lines["highlights"][0]["content_revision"])
+            self.assertEqual(client.get(url + "/search?q=第一句").json["results"][0]["title"], title)
+            self.assertEqual([path.read_bytes() for path in indexes], before)
+            self.assertEqual(self.service.current_refs(identity), refs)
+            self.assertNotIn(identity, client.get("/api/books?health=1").json["health"])
+            rows = client.get(url + "/health?detail=1").json["checks"]
+            self.assertFalse([r for r in rows if r["problem"]])
+
+    def test_real_txt_split_still_invalidates_positions_and_audio(self):
+        client, url = self.reader_client()
+        self.book["chapters"][0]["text"] = "第一句。\n第二句。"
+        self.b.write_book_record(self.book)
+        self.add_audio()
+        result = client.post(url + "/chapters/0/split", json={"line_index": 1})
+        self.assertTrue(result.json["split"])
+        self.assertEqual(len(result.json["chapters"]), 2)
+        self.assertNotEqual(result.json["book"]["content_revision"], self.book["content_revision"])
+        self.assertTrue(client.get(url + "/bookmarks").json["bookmarks"][0]["stale"])
+        self.assertEqual(self.service.current_refs(self.book["id"]), [])
+
+    def test_health_reuses_server_reports_until_the_book_changes(self):
+        client, url = self.reader_client()
+        identity = self.book["id"]
+        directory = self.b.book_dir(identity)
+        health = url + "/health"
+
+        def saved():
+            return client.get("/api/books?health=1").json["health"].get(identity)
+
+        self.assertIsNone(saved())
+        for detail in (False, True):
+            result = client.get(health + ("?detail=1" if detail else "")).json
+            self.assertIs(result["detail"], detail)
+            self.assertGreater(result["checked_at"], 0)
+            with patch.object(self.b.reader_health, "inspect", side_effect=AssertionError("unexpected rescan")):
+                self.assertNotIn("health", client.get("/api/books").json)
+                report = saved()
+                self.assertIs(report["detail"], detail)
+                self.assertEqual(report["checks"], result["checks"])
+                self.assertEqual(report["checked_at"], result["checked_at"])
+                self.assertEqual(client.get(health).json["checked_at"], result["checked_at"])
+
+        self.b.write_book_progress(dict(self.book, progress={"chapter": 0, "sentence": 0}))
+        self.assertEqual(saved(), report)
+        # A chapter edit can change the layout even without a new revision or chapter count.
+        self.book["chapters"][0]["title"] = "新目录"
+        self.b.write_book_record(self.book)
+        self.assertIsNone(saved())
+        self.assertFalse(client.get(health).json["detail"])
+        (directory / "source.txt").write_text("原书已替换")
+        self.assertIsNone(saved())
+        self.assertEqual(client.get(health).status_code, 200)
+        (directory / ".health.json").write_bytes(b"{")
+        self.assertIsNone(saved())
+        self.assertEqual(client.get(health).status_code, 200)
+        self.assertIsNotNone(saved())
+        # A malformed directory must not keep a previous green report, or
+        # trigger another scan at every visit until the book is fixed.
+        (directory / "book.json").write_text("{")
+        self.assertIsNone(saved())
+        self.assertTrue(client.get(health).json["checks"][0]["problem"])
+        self.assertEqual(saved()["checks"][0]["label"], "书籍结构")
+        self.b.write_book_record(self.book)
+        self.assertIsNone(saved())
+        self.assertEqual(client.get(health).status_code, 200)
+        self.assertEqual(client.delete(url).status_code, 200)
+        self.assertIsNone(saved())
+        self.assertFalse(directory.exists())
+
+    def test_health_is_excluded_from_backups_and_invalidated_by_restore(self):
+        client, url = self.reader_client()
+        identity = self.book["id"]
+        self.add_audio()
+        for items in (["source"], ["audio"], ["txt_backup"], ["reading"], ["source", "reading", "audio"]):
+            with self.subTest(items=items):
+                report = client.get(url + "/health?detail=1").json
+                job = self.selected_archive(items)
+                self.assertFalse(any(name.endswith(".health.json") for name in job["manifest"]["files"]))
+                saved = client.get("/api/books?health=1").json["health"][identity]
+                self.assertEqual(saved["checked_at"], report["checked_at"])
+                self.service.restore(job, identity, job["books"][0]["token"], True, items)
+                self.assertNotIn(identity, client.get("/api/books?health=1").json["health"])
+
+    def test_health_late_results_cannot_replace_newer_detail_or_revive_a_deleted_book(self):
+        client, url = self.reader_client()
+        directory = self.b.book_dir(self.book["id"])
+        reports = self.b.reader_health.reports
+        health = url + "/health"
+        save = reports.Snapshot.save
+
+        def finish_after(callback):
+            def delayed(snapshot, backend, result):
+                callback()
+                return save(snapshot, backend, result)
+            return patch.object(reports.Snapshot, "save", delayed)
+
+        # Pause between inspection and publication, including when no report exists yet.
+        def concurrent_detail():
+            with patch.object(reports.Snapshot, "save", save):
+                self.assertEqual(self.b.app.test_client().get(health + "?detail=1").status_code, 200)
+
+        with finish_after(concurrent_detail):
+            self.assertTrue(client.get(health).json["detail"])
+        detail = client.get(health).json
+        with patch.object(self.b.reader_health, "fixed_audio", side_effect=OSError):
+            self.assertFalse(client.get(health + "?detail=1").json["persisted"])
+        self.assertEqual(client.get(health).json["checked_at"], detail["checked_at"])
+
+        archive = self.selected_archive(["reading"])
+        with finish_after(lambda: self.service.restore(archive, self.book["id"], archive["books"][0]["token"], True, ["reading"])):
+            self.assertEqual(client.get(health + "?detail=1").status_code, 409)
+        self.assertFalse((directory / reports.REPORT).exists())
+        with finish_after(lambda: client.delete(url)):
+            self.assertEqual(client.get(health).status_code, 409)
+        self.assertFalse(directory.exists())
+
     def test_health_distinguishes_old_progress_from_corrupt_search_and_truncated_audio(self):
         client, url = self.reader_client()
         directory = self.b.book_dir(self.book["id"])
@@ -123,6 +275,80 @@ class ReadingBackupTests(unittest.TestCase):
         self.assertEqual([c["label"] for c in after["checks"] if c["problem"]], ["固定音频"])
         self.assertEqual(audio.read_bytes(), b"short")
         self.assertIsNone(after["token"])
+
+    def test_health_checks_all_completed_audio_references_only_on_demand(self):
+        client, url = self.reader_client()
+        row = self.add_audio()
+        conn = self.b.open_tts_offline_db()
+        self.addCleanup(conn.close)
+        # One shared file, two bad references after the old cutoff and an in-progress row.
+        with conn:
+            conn.executemany("INSERT INTO offline_tts_refs VALUES (?,?,?,?,?,?,?,?,?,?)", (
+                tuple(dict(row, sentence_index=i, cache_key="d"*64 if i == 10000 else row["cache_key"],
+                           size_bytes={20597: 9, 20598: 0}.get(i, 10)).values())
+                for i in range(1, 20599)))
+        with patch.object(self.b, "tts_cache_path", wraps=self.b.tts_cache_path) as lookup:
+            self.assertEqual(client.get(url + "/health").status_code, 200)
+            lookup.assert_not_called()
+            result = client.get(url + "/health?detail=1").json
+            self.assertLess(lookup.call_count, 100)
+        audio = next(c for c in result["checks"] if c["label"] == "固定音频")
+        self.assertTrue(audio["problem"])
+        self.assertIn("已核对 20598 条引用，异常 2 条", audio["message"])
+        self.assertFalse(audio["fix"])
+        self.assertEqual(conn.execute("SELECT COUNT(*) FROM offline_tts_refs").fetchone()[0], 20599)
+
+    def test_health_detects_audio_metadata_that_prevents_restore(self):
+        client, url = self.reader_client()
+        row = self.add_audio()
+        conn = self.b.open_tts_offline_db()
+        self.addCleanup(conn.close)
+        (self.b.book_dir(self.book["id"]) / "search-revision").write_text(self.book["content_revision"])
+
+        def check_audio():
+            result = client.get(url + "/health?detail=1").json
+            self.assertIsNone(result["token"])
+            return next(c for c in result["checks"] if c["label"] == "固定音频")
+
+        # Another voice can have its own chapter hash. The first voice returns in the next batch.
+        with conn:
+            conn.executemany("INSERT INTO offline_tts_refs VALUES (?,?,?,?,?,?,?,?,?,?)", (
+                tuple(dict(row, profile_key="d"*64, chapter_hash="e"*64, sentence_index=i,
+                           sentence_text="字"*10000 if not i else row["sentence_text"]).values())
+                for i in range(511)))
+        self.assertFalse(check_audio()["problem"])
+        conflict = dict(row, sentence_index=511, chapter_hash="e"*64)
+        self.assertTrue(self.service.merge_issue([row], [conflict]))
+        changes = [dict(sentence_index=-1), dict(profile_key="bad"), dict(chapter_hash="bad"),
+                   dict(sentence_text="\0"+"字"*10000), dict(sentence_text="x"*40001),
+                   dict(sentence_text=b"blob"), dict(created_at=float("inf"))]
+        with conn:
+            conn.execute("INSERT INTO offline_tts_refs VALUES (?,?,?,?,?,?,?,?,?,?)", tuple(conflict.values()))
+            for i, change in enumerate(changes, 512):
+                invalid = {**row, "sentence_index": i, **change}
+                with self.assertRaisesRegex(ValueError, "固定音频记录无效"):
+                    self.service.validate_refs([invalid], self.book, None, 1)
+                conn.execute("INSERT INTO offline_tts_refs VALUES (?,?,?,?,?,?,?,?,?,?)", tuple(invalid.values()))
+        self.assertIn("异常 8 条", check_audio()["message"])
+
+    def test_health_never_replaces_missing_or_unreadable_shelf_with_one_book(self):
+        client, url = self.reader_client()
+        health = url + "/health?detail=1"
+        (self.b.book_dir(self.book["id"]) / "search-revision").write_text(self.book["content_revision"])
+        self.b.save_book_index([])
+        plan = client.get(health).json
+        self.assertIsNotNone(plan["token"])
+        shelf = self.b.READER_INDEX_FILE
+        for broken in (b"{", b"{}", b"[null]", None):
+            if broken is None:
+                shelf.unlink()
+            else:
+                shelf.write_bytes(broken)
+            result = client.get(health).json
+            self.assertIsNone(result["token"])
+            self.assertEqual([c["label"] for c in result["checks"] if c["problem"]], ["书架索引"])
+            self.assertEqual(client.post(health, json={"token": plan["token"]}).status_code, 409)
+            self.assertEqual(shelf.read_bytes() if shelf.exists() else None, broken)
 
     def test_health_rechecks_and_never_repairs_personal_records(self):
         client, url = self.reader_client()
@@ -153,6 +379,11 @@ class ReadingBackupTests(unittest.TestCase):
         self.assertEqual(client.post(health, json=plan).status_code, 409)
         self.assertTrue(search.exists() and counts.exists())
         (directory / "missing").rename(source)
+        # Even with the same content revision, replacing the original requires a new confirmation.
+        source.write_text("第一句。第二句。")
+        self.assertEqual(client.post(health, json=plan).status_code, 409)
+        self.assertTrue(search.exists() and counts.exists())
+        plan["token"] = client.get(health).json["token"]
         after = client.post(health, json=plan).json
         self.assertEqual([c["label"] for c in after["checks"] if c["problem"]], ["随手记"])
         self.assertFalse(search.exists() or counts.exists())
@@ -439,6 +670,20 @@ class ReadingBackupTests(unittest.TestCase):
         self.service.export(job, {self.book['id']: items})
         self.service.preview(job)
         return job
+
+    def test_backup_downloads_preserve_bytes_and_ranges_without_http_caching(self):
+        client, book_url = self.reader_client()
+        job = self.selected_archive(["source", "reading", "txt_backup"])
+        archive = self.service.root / job["id"] / "backup.zip"
+        original = self.b.book_dir(self.book["id"]) / ".source-before-edit"
+        for url, path in ((f"/api/reader/backups/{job['id']}/download", archive),
+                          (book_url + "/text-backup?download=1", original)):
+            for status, extra in ((200, {}), (206, {"Range": "bytes=1-7"})):
+                with client.get(url, headers={"Accept-Encoding": "gzip", **extra}) as response:
+                    self.assertEqual(response.status_code, status)
+                    self.assertEqual(response.data, path.read_bytes() if status == 200 else path.read_bytes()[1:8])
+                    self.assertNotIn("Content-Encoding", response.headers)
+                    self.assertTrue(response.cache_control.private and response.cache_control.no_store)
 
     def test_each_backup_item_excludes_unselected_data(self):
         expected = {'source': 'source.txt', 'reading': 'book.json',
